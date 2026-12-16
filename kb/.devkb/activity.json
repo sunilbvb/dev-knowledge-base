@@ -1,0 +1,62 @@
+{
+  "events": [
+    {
+      "id": "evt-1",
+      "article_id": "ENG-A-4330",
+      "author": "Dino Letic",
+      "action": "Created article",
+      "details": "Created in Engineering Playbook/IntelliJ Platform/Version control/Common version control",
+      "timestamp": "2026-12-03T18:39:23Z"
+    },
+    {
+      "id": "evt-2",
+      "article_id": "ENG-A-4330",
+      "author": "Dino Letic",
+      "action": "Attachment added",
+      "details": "commit-view-mode.svg",
+      "timestamp": "2026-12-03T18:39:23Z"
+    },
+    {
+      "id": "evt-3",
+      "article_id": "ENG-A-4330",
+      "author": "Anastasiia Solomka",
+      "action": "Content updated",
+      "details": "--- previous\n+++ updated\n@@ -30,2 +30,4 @@\n - [x] Pre-commit checks (Reformat code, Analyze code) remain active.\n - [ ] Share updated IDE settings via Settings Sync or `[[DEV-A-101]]`.\n+> [!TIP]\n+> Use `Esc` while focused in the floating Commit window to dismiss it without losing staged changes.",
+      "timestamp": "2026-12-03T18:39:23Z"
+    },
+    {
+      "id": "evt-4",
+      "article_id": "ENG-A-4330",
+      "author": "Alex Rivera",
+      "action": "Commented",
+      "details": "Confirmed working on IntelliJ IDEA 2025.2 with Float view mode.",
+      "timestamp": "2026-12-03T18:39:23Z"
+    },
+    {
+      "id": "evt-5",
+      "article_id": "DEV-A-101",
+      "author": "DevKB Team",
+      "action": "Created article",
+      "details": "Created in DevKB Guide/Getting Started",
+      "timestamp": "2026-12-03T18:39:23Z"
+    },
+    {
+      "id": "evt-6",
+      "article_id": "ENG-A-102",
+      "author": "Platform Team",
+      "action": "Created article",
+      "details": "Created in Engineering Playbook/Architecture/Database",
+      "timestamp": "2026-12-03T18:39:23Z"
+    }
+  ],
+  "comments": {
+    "ENG-A-4330": [
+      {
+        "id": "cmt-1",
+        "author": "Alex Rivera",
+        "text": "Confirmed working on IntelliJ IDEA 2025.2 with Float view mode.",
+        "timestamp": "2026-12-03T18:39:23Z"
+      }
+    ]
+  }
+}

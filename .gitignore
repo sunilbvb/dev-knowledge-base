@@ -1,0 +1,17 @@
+# Python / DevKB local secrets & caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+.venv/
+venv/
+
+# DevKB local secrets & runtime state (keep API keys out of git!)
+.devkb/secrets.json
+**/.devkb/secrets.json
+.devkb/embeddings.json
+**/.devkb/embeddings.json
+.env
+.DS_Store

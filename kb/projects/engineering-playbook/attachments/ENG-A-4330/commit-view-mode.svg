@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="320" viewBox="0 0 640 320">
+  <rect width="640" height="320" fill="#18191e"/>
+  <rect x="24" y="24" width="260" height="272" rx="10" fill="#25272d" stroke="#393c47"/>
+  <text x="44" y="58" fill="#dfe1e5" font-family="monospace" font-size="15" font-weight="bold">Commit Tool Window</text>
+  <rect x="44" y="80" width="220" height="34" rx="6" fill="#1e1f24" stroke="#4c8dff"/>
+  <text x="56" y="102" fill="#9aa0aa" font-family="sans-serif" font-size="13">View Mode: Float</text>
+  <rect x="44" y="130" width="220" height="140" rx="6" fill="#1e1f24" stroke="#2b2d35"/>
+  <text x="56" y="156" fill="#4ec98b" font-family="monospace" font-size="12">M src/commit/Dialog.kt</text>
+  <text x="56" y="180" fill="#4ec98b" font-family="monospace" font-size="12">M docs/git-workflow.md</text>
+  <rect x="330" y="90" width="286" height="140" rx="10" fill="#25272d" stroke="#4c8dff"/>
+  <text x="352" y="126" fill="#f5f6f8" font-family="sans-serif" font-size="15" font-weight="bold">Modal Behavior Active</text>
+  <text x="352" y="154" fill="#9aa0aa" font-family="sans-serif" font-size="13">1. Focused overlay on Cmd+K</text>
+  <text x="352" y="178" fill="#9aa0aa" font-family="sans-serif" font-size="13">2. Esc closes window cleanly</text>
+  <path d="M284 160 L330 160" stroke="#4c8dff" stroke-width="2.5" stroke-dasharray="5,4"/>
+</svg>

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dev-kb"
+version = "0.1.0"
+description = "A YouTrack-inspired developer Knowledge Base studio & CLI with Local AI (Ollama/LM Studio) and Cloud AI support."
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [
+  {name = "DevKB Contributors"}
+]
+dependencies = []
+
+[project.scripts]
+dev-kb = "devkb.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["devkb*"]
+
+[tool.setuptools.package-data]
+devkb = ["static/*"]

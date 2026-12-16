@@ -1,0 +1,182 @@
+"""Integration tests for HTTP REST API, static Web UI serving, importer, and CLI."""
+
+import base64
+import json
+import tempfile
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+
+from devkb.cli import main as cli_main
+from devkb.server import create_server
+
+
+class TestServerAndCLI(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.kb_dir = Path(self.tmp.name) / "kb"
+        self.server = create_server(self.kb_dir, host="127.0.0.1", port=0)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def _req(self, path: str, method: str = "GET", payload=None):
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json"} if payload is not None else {}
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data, headers=headers, method=method)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=5) as resp:
+            return resp.status, resp.headers.get("Content-Type", ""), resp.read()
+
+    def test_static_ui_and_api_lifecycle(self) -> None:
+        # 1. Static UI files load cleanly
+        status, ctype, html = self._req("/")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", ctype)
+        self.assertIn(b"DevKB", html)
+
+        status, ctype, js = self._req("/app.js")
+        self.assertEqual(status, 200)
+        self.assertIn(b"loadBootstrap", js)
+
+        # 2. Generate and save an article via AI endpoint (offline mode)
+        status, _, raw = self._req(
+            "/api/ai/generate",
+            method="POST",
+            payload={
+                "provider": "offline",
+                "project": "Platform",
+                "folder": "CI/CD",
+                "description": "Cache pip and npm dependencies in GitHub Actions",
+                "source_markdown": "# CI Caching\n\n```yaml\nuses: actions/cache@v4\n```\n",
+                "source_name": "ci.md",
+                "save": True,
+            },
+        )
+        self.assertEqual(status, 200)
+        art = json.loads(raw)["article"]
+        self.assertEqual(art["title"], "CI Caching")
+
+        # 3. Upload base64 attachment and fetch it back
+        b64 = base64.b64encode(b"hello-attachment").decode("ascii")
+        status, _, att_raw = self._req(
+            f"/api/articles/{art['id']}/attachments",
+            method="POST",
+            payload={"filename": "notes.txt", "content_base64": b64},
+        )
+        self.assertEqual(status, 201)
+        att_url = json.loads(att_raw)["attachment"]["url"]
+        status, _, fetched_bytes = self._req(att_url)
+        self.assertEqual(status, 200)
+        self.assertEqual(fetched_bytes, b"hello-attachment")
+
+        # 4. Save provider API key and confirm masked response
+        status, _, prov_raw = self._req(
+            "/api/providers",
+            method="POST",
+            payload={"active_provider": "openai", "providers": {"openai": {"api_key": "sk-secret-9999"}}},
+        )
+        self.assertEqual(status, 200)
+        prov_json = json.loads(prov_raw)
+        self.assertEqual(prov_json["active_provider"], "openai")
+        self.assertTrue(prov_json["providers"]["openai"]["has_key"])
+        self.assertNotIn("sk-secret-9999", json.dumps(prov_json))
+
+        # 5. Scan & import a temp docs directory
+        docs_dir = Path(self.tmp.name) / "sample-repo"
+        (docs_dir / "guides").mkdir(parents=True)
+        (docs_dir / "guides" / "auth.md").write_text("# OAuth Flow\n\nUse PKCE for SPAs.\n", encoding="utf-8")
+
+        status, _, scan_raw = self._req("/api/import/scan", method="POST", payload={"directory": str(docs_dir)})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(json.loads(scan_raw)["files"]), 1)
+
+        status, _, imp_raw = self._req(
+            "/api/import/run",
+            method="POST",
+            payload={"directory": str(docs_dir), "project": "Sample Repo"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(imp_raw)["count"], 1)
+
+        # 6. Local models discovery endpoint responds cleanly
+        status, _, lm_raw = self._req("/api/providers/local-models")
+        self.assertEqual(status, 200)
+        lm_json = json.loads(lm_raw)
+        self.assertIn("models", lm_json)
+        self.assertIn("runtimes", lm_json)
+
+        # 7. Folder index, semantic reindex, and SSE streaming endpoints
+        status, _, folder_raw = self._req("/api/folder?project=platform&folder=CI/CD")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(json.loads(folder_raw)["articles"]), 1)
+
+        status, _, idx_raw = self._req("/api/search/reindex", method="POST", payload={})
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(json.loads(idx_raw)["count"], 2)
+
+        status, ctype, sse_raw = self._req(
+            "/api/ai/generate/stream",
+            method="POST",
+            payload={"provider": "offline", "description": "Streaming test guide", "save": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("text/event-stream", ctype)
+        self.assertIn(b"event: done", sse_raw)
+
+    def test_readonly_mode_blocks_mutations(self) -> None:
+        ro_kb = Path(self.tmp.name) / "ro-kb"
+        ro_server = create_server(ro_kb, host="127.0.0.1", port=0, readonly=True)
+        ro_port = ro_server.server_address[1]
+        ro_thread = threading.Thread(target=ro_server.serve_forever, daemon=True)
+        ro_thread.start()
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(f"http://127.0.0.1:{ro_port}/api/bootstrap", timeout=5) as resp:
+                boot = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(boot["readonly"])
+
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{ro_port}/api/articles",
+                data=json.dumps({"title": "Blocked"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(req, timeout=5)
+            self.assertEqual(ctx.exception.code, 403)
+        finally:
+            ro_server.shutdown()
+            ro_server.server_close()
+
+    def test_cli_commands(self) -> None:
+        cli_kb = Path(self.tmp.name) / "cli-kb"
+        rc = cli_main(["--kb", str(cli_kb), "init", "--project", "CLI Docs", "--author", "Tester"])
+        self.assertEqual(rc, 0)
+
+        rc = cli_main(
+            [
+                "--kb",
+                str(cli_kb),
+                "generate",
+                "--desc",
+                "How to debug gRPC timeouts",
+                "--project",
+                "CLI Docs",
+                "--provider",
+                "offline",
+            ]
+        )
+        self.assertEqual(rc, 0)
+        rc = cli_main(["--kb", str(cli_kb), "search", "gRPC"])
+        self.assertEqual(rc, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

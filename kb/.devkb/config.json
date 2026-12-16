@@ -1,0 +1,32 @@
+{
+  "workspace_name": "DevKB Workspace",
+  "default_author": "Developer",
+  "default_project": "engineering-playbook",
+  "ai": {
+    "active_provider": "local_openai",
+    "ollama": {
+      "base_url": "http://localhost:11434",
+      "model": "llama3.2"
+    },
+    "local_openai": {
+      "base_url": "http://localhost:1234/v1",
+      "model": "google/gemma-4-e4b"
+    },
+    "openai": {
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini"
+    },
+    "anthropic": {
+      "base_url": "https://api.anthropic.com",
+      "model": "claude-sonnet-4-20250514"
+    },
+    "gemini": {
+      "base_url": "https://generativelanguage.googleapis.com",
+      "model": "gemini-2.5-flash"
+    },
+    "openrouter": {
+      "base_url": "https://openrouter.ai/api/v1",
+      "model": "openai/gpt-4o-mini"
+    }
+  }
+}

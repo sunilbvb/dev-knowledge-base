@@ -1,0 +1,29 @@
+name: DevKB CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit & integration tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Smoke test CLI
+        run: |
+          ./dev-kb list
+          ./dev-kb search commit
+          ./dev-kb models
+          ./dev-kb build-site --out /tmp/devkb-site-ci
