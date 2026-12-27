@@ -100,14 +100,16 @@ Click any attachment card in the **Attachments** gallery to open the lightbox mo
 - `Esc`: Close modals or the search dropdown
 
 ### How does Hybrid Search work without a vector database?
-DevKB combines two signals in `devkb/ai.py`:
-1. **Keyword scoring** (`store.search`): weighted matches on ID (`+12`), title (`+10` exact / `+4` per term), tags (`+3`), folder (`+2`), and body occurrences.
-2. **Semantic cosine similarity**: vectors stored in `.devkb/embeddings.json` (weighted × `8.0`).
+DevKB combines two fast local signals with zero external services:
+1. **SQLite FTS5 BM25 + Weighted Keyword Scoring** (`store.py`): DevKB maintains an automatic FTS5 full-text index in `.devkb/index.db` alongside weighted exact/title/tag/folder matching (`+12` ID, `+10` exact title, `+4` per title term, BM25 rank boost).
+2. **Semantic cosine similarity** (`ai.py`): vectors stored in `.devkb/embeddings.json` (weighted × `8.0`).
 
-When you click **Reindex** (or call `POST /api/search/reindex`), DevKB checks your Local OpenAI endpoint (e.g., LM Studio) for any loaded embedding model whose ID contains `"embed"` (such as `nomic-embed-text`). If none is running, it falls back automatically to a deterministic 128-dimensional local hash vector (`local-hash-128`) built from words and character trigrams — zero external services needed.
+When you click **Reindex** (or call `POST /api/search/reindex`), DevKB rebuilds the SQLite FTS5 index and checks your Local OpenAI endpoint (e.g., LM Studio) for any loaded embedding model whose ID contains `"embed"` (such as `nomic-embed-text`). If none is running, it falls back automatically to a deterministic 128-dimensional local hash vector (`local-hash-128`) built from words and character trigrams.
 
-### Are all Mermaid diagram types supported?
-The built-in zero-dependency SVG renderer in `devkb/static/markdown.js` supports **`flowchart` / `graph`** (`LR`, `RL`, `TD`, `TB`) and **`sequenceDiagram`**. Other diagram types (such as `erDiagram`, `gantt`, or `pie`) fall back cleanly to a syntax-highlighted code block.
+### Which diagram formats and Mind Maps are supported?
+- **Mermaid (100% offline zero-dep SVG):** `flowchart` / `graph` (`LR`, `RL`, `TD`, `TB`), `sequenceDiagram`, `stateDiagram` / `stateDiagram-v2`, `classDiagram`, and `erDiagram`.
+- **Kroki diagrams (`d2`, `plantuml`, `puml`, `graphviz`, `dot`, `excalidraw`, `bpmn`, `c4plantuml`, `structurizr`, `svgbob`, `pikchr`):** Rendered server-side via your configured `kroki_url` (default `https://kroki.io`, or a self-hosted Docker Kroki server) with automatic SVG disk caching in `.devkb/diagram_cache/`.
+- **Interactive Mind Map (`🧠`):** Click the **🧠** button in any article header to toggle a Markmap-style horizontal heading mind map; click any branch node to jump to that section.
 
 ### Why don't I see a "Git Sync" or "Edit" button in the sidebar?
 - **Git Sync** only appears when the KB directory is inside a Git repository and the server is **not** running with `--readonly`.
@@ -220,8 +222,13 @@ Use the **Import Project** modal in the UI or run:
 
 # AI-synthesized import (also includes code/config files)
 ./dev-kb import /path/to/repo/docs --project "Service Docs" --ai --provider ollama
+
+# Import Graphify / AST codebase architecture map, pack repo onboarding docs, or convert notebooks/PDFs
+./dev-kb from-graphify /path/to/repo --project "Architecture"
+./dev-kb pack /path/to/repo --project "Service Docs"
+./dev-kb import-doc ./notebook.ipynb --project "Imported Docs"
 ```
-DevKB automatically skips `.git`, `node_modules`, `__pycache__`, `.venv`, `venv`, `dist`, `build`, `.next`, `.devkb`, `target`, `.idea`, `.vscode`, hidden folders, and files larger than 512 KB (up to 80 files per scan).
+DevKB also includes dedicated tabs inside the **Import Docs** Web UI modal for **🕸 Graphify / AST**, **📦 Repo Pack**, **📓 Notebook / PDF** (`.ipynb` natively + `.pdf`/`.docx`/`.pptx`/`.xlsx` via optional `markitdown`), **📜 OpenAPI**, and **🌐 Web URL**. Note that local directory scanning automatically skips `.git`, `node_modules`, `__pycache__`, `.venv`, `venv`, `dist`, `build`, `.next`, `.devkb`, `target`, `.idea`, `.vscode`, hidden folders, and files larger than 512 KB (up to 80 files per scan).
 
 ### What is the difference between `export` and `build-site`?
 - **`dev-kb export --format html --out ./devkb-docs.html`**: Produces a **single self-contained HTML file** with a sticky sidebar (great for sharing one file offline or attaching to a ticket).

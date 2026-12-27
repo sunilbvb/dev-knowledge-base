@@ -4,6 +4,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,11 +20,17 @@ from devkb.ai import (
     generate_kb_entry,
     hybrid_search,
     reindex_semantic_index,
+    render_kroki_diagram,
     stream_ask_knowledge_base,
     stream_generate_kb_entry,
     transform_article_with_ai,
 )
-from devkb.importer import import_openapi_spec
+from devkb.importer import (
+    generate_repo_onboarding_pack,
+    import_graphify_to_kb,
+    import_openapi_spec,
+    import_rich_document,
+)
 from devkb.store import KnowledgeBaseStore
 
 
@@ -271,6 +278,75 @@ class TestAIEngine(unittest.TestCase):
         created = import_openapi_spec(self.store, openapi_spec, project_name="Orders")
         self.assertEqual(len(created), 1)
         self.assertIn("/orders", created[0]["body"])
+
+    def test_ast_symbol_drift_kroki_cache_repo_pack_and_ipynb(self) -> None:
+        ws = Path(self.tmp.name) / "ast-ws"
+        ws.mkdir()
+        (ws / "worker.py").write_text("def process_job(job_id):\n    return job_id\n", encoding="utf-8")
+        self.store.create_article(
+            {
+                "id": "ENG-A-401",
+                "title": "Job Worker",
+                "project": "Engineering",
+                "body": "Calls `process_job()` and deprecated `legacy_dispatch()` in `worker.py`.",
+            }
+        )
+        drift = check_code_drift(self.store, workspace_dir=ws)
+        self.assertEqual(drift["flagged_count"], 1)
+        self.assertIn("legacy_dispatch", drift["reports"][0]["missing_symbols"])
+        self.assertNotIn("process_job", drift["reports"][0]["missing_symbols"])
+
+        # Kroki rendering + disk cache
+        class _FakeResp:
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self) -> bytes:
+                return self._body
+
+        with patch.object(urllib.request.OpenerDirector, "open", return_value=_FakeResp(b'<svg><text>D2</text></svg>')) as m_url:
+            first = render_kroki_diagram(self.store, "d2", "a -> b", kroki_url="https://kroki.io")
+            self.assertFalse(first["cached"])
+            self.assertIn("<svg>", first["svg"])
+            second = render_kroki_diagram(self.store, "d2", "a -> b", kroki_url="https://kroki.io")
+            self.assertTrue(second["cached"])
+            self.assertEqual(m_url.call_count, 1)
+
+        # Jupyter .ipynb import + Repo Pack + Graphify import
+        nb = {
+            "nbformat": 4,
+            "metadata": {"language_info": {"name": "python"}},
+            "cells": [
+                {"cell_type": "markdown", "source": ["# ETL Pipeline\n", "Loads daily events."]},
+                {
+                    "cell_type": "code",
+                    "source": ["print('loaded 42 rows')\n"],
+                    "outputs": [{"output_type": "stream", "text": ["loaded 42 rows\n"]}],
+                },
+            ],
+        }
+        nb_res = import_rich_document(
+            self.store,
+            filename="etl_demo.ipynb",
+            file_bytes=json.dumps(nb).encode("utf-8"),
+            use_ai=False,
+        )
+        self.assertEqual(nb_res["converter"], "ipynb-native")
+        self.assertIn("loaded 42 rows", nb_res["article"]["body"])
+
+        pack_res = generate_repo_onboarding_pack(self.store, ws, project_name="AstService", use_ai=False)
+        self.assertGreaterEqual(pack_res["files_packed"], 1)
+        self.assertIn("worker.py", pack_res["article"]["body"])
+
+        gf_res = import_graphify_to_kb(self.store, ws, project_name="Architecture", use_ai=False)
+        self.assertGreaterEqual(gf_res["nodes"], 1)
+        self.assertIn("process_job", gf_res["article"]["body"])
 
 
 if __name__ == "__main__":

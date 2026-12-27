@@ -272,6 +272,15 @@ dev-kb serve --port 4173
 | `export` | `--format <html\|json>` (default: `html`), `--project <slug>`, `--out <file>` (required) | Export standalone HTML bundle or JSON file |
 | `build-site` | `--out <dir>` (required), `--project <slug>` | Build a deployable multi-page static docs site with `search-index.json` |
 | `from-git` | `[directory]` (default: `.`), `--range <rev_range>` (default: `HEAD~5..HEAD`), `--project <name>`, `--folder <path>` (default: `"Changelog & Decisions"`), `--template <key>` (default: `adr`), `--provider <name>`, `--model <name>`, `--dry-run` | Synthesize a KB article from recent Git commits and diffs |
+| `check-drift` | `--workspace <dir>`, `--strict` | Audit articles for missing files, missing AST symbols, and stale verification |
+| `verify` | `<article_id>`, `--review-days <days>` | Mark an article as freshly verified |
+| `capture` | `--file <path>`, `--cmd <command>`, `--no-save`, `--provider <name>` | Turn terminal error/log output into a Troubleshooting article |
+| `import-openapi` | `<spec>`, `--project <name>`, `--folder <path>`, `--ai`, `--provider <name>` | Import OpenAPI / Swagger JSON or YAML into API Reference articles |
+| `import-url` | `<url>`, `--project <name>`, `--folder <path>`, `--template <key>`, `--no-ai` | Import GitHub Issue/PR, raw file, or web page into the KB |
+| `from-graphify` | `[path]` (default: `.`), `--project <name>`, `--folder <path>`, `--ai`, `--provider <name>`, `--model <name>` | Import Graphify `graphify-out/graph.json` or repo AST architecture map into KB |
+| `pack` | `[directory]` (default: `.`), `--project <name>`, `--folder <path>`, `--no-ai`, `--provider <name>`, `--model <name>` | Pack a repository (`Repomix`/`Gitingest`-style) into a Developer Onboarding Pack |
+| `import-doc` | `<file>`, `--project <name>`, `--folder <path>`, `--ai`, `--provider <name>`, `--model <name>` | Convert `.ipynb` natively or `.pdf`/`.docx`/`.pptx`/`.xlsx` via `markitdown` into KB |
+| `install-hook` | `--strict` | Install a Git pre-commit hook running `./dev-kb check-drift` |
 | `doctor` | `--provider <name>` | Probe configured AI providers, endpoints, and installed local models |
 | `models` | `--json` | List installed and running local AI models (LM Studio & Ollama) |
 | `mcp` | `--readonly` | Start the MCP JSON-RPC 2.0 stdio server for coding agents |
@@ -318,6 +327,15 @@ OPENAI_API_KEY="sk-..." ./dev-kb generate \
 # Generate an ADR / changelog article from recent Git commits
 ./dev-kb from-git . --range HEAD~5..HEAD --project "Engineering Playbook"
 
+# Import Graphify / AST architecture graph, pack repo onboarding docs, or convert notebooks/PDFs
+./dev-kb from-graphify . --project "Architecture"
+./dev-kb pack . --project "My Service"
+./dev-kb import-doc ./analysis.ipynb --project "Data Science"
+
+# Check code-to-docs drift (paths + AST symbols) & install Git pre-commit hook
+./dev-kb check-drift --workspace .
+./dev-kb install-hook
+
 # Run in read-only mode for team browsing, or expose MCP tools to coding agents
 ./dev-kb serve --readonly
 ./dev-kb mcp
@@ -357,7 +375,15 @@ flowchart LR
   A["Source"] --> B["DevKB AI"]
   B --> C["Markdown Article"]
 ```
+
+```d2
+client -> server: POST /api/diagrams/kroki
+server -> cache: SVG Disk Cache
+```
 ````
+
+> [!TIP]
+> Click the **🧠** button in any article header to toggle an interactive **Markmap-style Mind Map** built from its headings. Also supports `plantuml`, `puml`, `graphviz`, `dot`, `excalidraw`, `bpmn`, `c4plantuml`, `structurizr`, `svgbob`, and `pikchr` via Kroki (`kroki_url`).
 
 ---
 
@@ -483,16 +509,16 @@ python3 -m unittest discover -s tests -v
 ## Implemented & Upcoming
 
 - [x] YouTrack-inspired 3-pane Web Studio with Light/Dark theme toggle, folder overviews, tree drag-and-drop & keyboard navigation
-- [x] Rich Markdown renderer with callouts, Mermaid diagrams (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`), syntax highlighting, `[[ID]]` backlinks & print/PDF CSS
+- [x] Rich Markdown renderer with callouts, offline Mermaid diagrams (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`), Kroki diagram rendering (`d2`, `plantuml`, `graphviz`, `excalidraw`, `bpmn`), interactive Mind Map (`🧠`), syntax highlighting, `[[ID]]` backlinks & print/PDF CSS
 - [x] Split-pane live Markdown editor with formatting toolbar & clipboard screenshot paste
 - [x] Attachments gallery, lightbox modal (with inline text/JSON/YAML/log preview) & activity/revision history with unified line diffs
-- [x] Verification freshness badges (`✓ Verify`), Code-to-Docs Drift Detector (`./dev-kb check-drift`) & Interactive Knowledge Graph
+- [x] Verification freshness badges (`✓ Verify`), AST-aware Code-to-Docs Drift Detector (`./dev-kb check-drift`, `./dev-kb install-hook`) & Interactive Force-Directed Knowledge Graph (`Graphify` JSON + Python/JS/TS/Go AST code modules)
 - [x] Local AI auto-discovery (LM Studio & Ollama), one-click LM Studio loading & SSE token streaming
-- [x] Vision-to-Article, Git-diff ADR synthesis (`from-git`), Terminal Error/Log Capture (`capture`), OpenAPI/Swagger & GitHub URL importers
-- [x] Chunked multi-provider semantic search (`embeddings.json` with LM Studio / Ollama embeddings + deterministic fallback)
+- [x] Vision-to-Article, Git-diff ADR synthesis (`from-git`), Terminal Error/Log Capture (`capture`), Repo Onboarding Pack (`pack`), Notebook/Office importer (`import-doc`), OpenAPI/Swagger & GitHub URL importers
+- [x] SQLite FTS5 BM25 search index (`.devkb/index.db`) + chunked semantic embeddings (`embeddings.json`)
 - [x] OS Keychain `locker://` secret resolution via Dev Keys Locker (`dkl`)
-- [x] Git init / remote / commit / push directly from the UI
-- [x] Built-in MCP stdio server (`./dev-kb mcp` & `--readonly`) with one-click MCP JSON setup in UI
+- [x] Git init / remote / commit / push / pre-commit hook installation directly from the UI
+- [x] Built-in MCP stdio server (`./dev-kb mcp` & `--readonly`, including `query_code_graph` blast-radius tool) with one-click MCP JSON setup in UI
 - [x] Read-only serve mode (`--readonly`), rich multi-page static site builder (`./dev-kb build-site`) & GitHub Pages / PyPI release workflows
 - [ ] Dedicated VS Code & JetBrains companion extensions
 

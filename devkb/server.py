@@ -28,11 +28,20 @@ from devkb.ai import (
     hybrid_search,
     load_local_model,
     reindex_semantic_index,
+    render_kroki_diagram,
     stream_ask_knowledge_base,
     stream_generate_kb_entry,
     transform_article_with_ai,
 )
-from devkb.importer import import_markdown_files, import_openapi_spec, import_url_to_kb, scan_directory
+from devkb.importer import (
+    generate_repo_onboarding_pack,
+    import_graphify_to_kb,
+    import_markdown_files,
+    import_openapi_spec,
+    import_rich_document,
+    import_url_to_kb,
+    scan_directory,
+)
 from devkb.store import KnowledgeBaseStore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -165,7 +174,9 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/graph":
             proj = query.get("project", [None])[0]
-            self._send_json(self.store.build_knowledge_graph(project_slug=proj))
+            inc_code = query.get("include_code", ["0"])[0] == "1"
+            ws = query.get("workspace", [None])[0]
+            self._send_json(self.store.build_knowledge_graph(project_slug=proj, include_code=inc_code, workspace_dir=ws))
             return
 
         if path == "/api/drift":
@@ -264,10 +275,14 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                 "/api/import/run",
                 "/api/import/openapi",
                 "/api/import/url",
+                "/api/import/graphify",
+                "/api/import/repo-pack",
+                "/api/import/rich",
                 "/api/build-site",
                 "/api/git/init",
                 "/api/git/commit",
                 "/api/git/push",
+                "/api/git/install-hook",
                 "/api/search/reindex",
             }
             if path in mutating_paths or re.fullmatch(r"/api/articles/[^/]+/(comments|attachments|verify)", path):
@@ -275,7 +290,9 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                     return
 
             if path == "/api/search/reindex":
-                self._send_json(reindex_semantic_index(self.store))
+                emb_res = reindex_semantic_index(self.store)
+                fts_res = self.store.reindex_fts()
+                self._send_json({**emb_res, "fts": fts_res})
                 return
 
             if path == "/api/git/init":
@@ -300,6 +317,15 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                 data = self._read_json_body()
                 try:
                     res = self.store.git_push(remote=data.get("remote", "origin"), branch=data.get("branch", ""))
+                    self._send_json(res)
+                except RuntimeError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/git/install-hook":
+                data = self._read_json_body()
+                try:
+                    res = self.store.install_git_hook(strict=bool(data.get("strict", False)))
                     self._send_json(res)
                 except RuntimeError as exc:
                     self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
@@ -419,6 +445,8 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                     self.store.update_config({"ai": ai_patch})
                 if "default_author" in data:
                     self.store.update_config({"default_author": str(data["default_author"]).strip() or "Developer"})
+                if "kroki_url" in data:
+                    self.store.update_config({"kroki_url": str(data["kroki_url"]).strip() or "https://kroki.io"})
                 self._send_json(self.store.get_provider_status())
                 return
 
@@ -706,6 +734,71 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                     model=data.get("model"),
                 )
                 self._send_json({"article": art})
+                return
+
+            if path == "/api/import/graphify":
+                data = self._read_json_body()
+                target = (data.get("path") or str(self.store.root.parent)).strip()
+                res = import_graphify_to_kb(
+                    store=self.store,
+                    target_path=target,
+                    project_name=data.get("project") or "Architecture",
+                    folder=data.get("folder") or "Codebase Graph",
+                    use_ai=bool(data.get("use_ai", False)),
+                    provider=data.get("provider"),
+                    model=data.get("model"),
+                )
+                self._send_json(res)
+                return
+
+            if path == "/api/import/repo-pack":
+                data = self._read_json_body()
+                repo_dir = (data.get("directory") or str(self.store.root.parent)).strip()
+                res = generate_repo_onboarding_pack(
+                    store=self.store,
+                    repo_dir=repo_dir,
+                    project_name=data.get("project") or "",
+                    folder=data.get("folder") or "Onboarding",
+                    use_ai=bool(data.get("use_ai", True)),
+                    provider=data.get("provider"),
+                    model=data.get("model"),
+                )
+                self._send_json(res)
+                return
+
+            if path == "/api/import/rich":
+                data = self._read_json_body()
+                filename = (data.get("filename") or "").strip()
+                file_path = (data.get("path") or "").strip()
+                b64 = data.get("content_base64") or ""
+                file_bytes = None
+                if b64:
+                    if "," in b64 and b64.startswith("data:"):
+                        b64 = b64.split(",", 1)[1]
+                    file_bytes = base64.b64decode(b64)
+                res = import_rich_document(
+                    store=self.store,
+                    filename=filename or (Path(file_path).name if file_path else "document.txt"),
+                    file_bytes=file_bytes,
+                    file_path=file_path or None,
+                    project_name=data.get("project") or "Imported Docs",
+                    folder=data.get("folder") or "Documents",
+                    use_ai=bool(data.get("use_ai", False)),
+                    provider=data.get("provider"),
+                    model=data.get("model"),
+                )
+                self._send_json(res)
+                return
+
+            if path == "/api/diagrams/kroki":
+                data = self._read_json_body()
+                res = render_kroki_diagram(
+                    store=self.store,
+                    diagram_type=data.get("diagram_type", "d2"),
+                    source=data.get("source", ""),
+                    kroki_url=data.get("kroki_url"),
+                )
+                self._send_json(res)
                 return
 
             self._send_error_json("Endpoint not found", HTTPStatus.NOT_FOUND)

@@ -1,4 +1,4 @@
-import { escapeHtml, renderDiff, renderMarkdown } from "/markdown.js";
+import { escapeHtml, renderDiff, renderMarkdown, renderMindMapSvg } from "/markdown.js";
 
 const state = {
   projects: [],
@@ -17,6 +17,7 @@ const state = {
   editing: false,
   editDraft: null,
   tocOpen: false,
+  mindMapOpen: false,
   attachmentsOpen: true,
   activityTab: "all",
   expandedNodes: new Set(),
@@ -527,6 +528,7 @@ function renderReaderView() {
             ${state.readonly ? "" : `<button type="button" class="dropdown-item" id="btnDeleteArt" style="color:var(--red)">🗑 Delete Article</button>`}
           </div>
         </div>
+        <button type="button" class="icon-btn ${state.mindMapOpen ? "active" : ""}" id="btnToggleMindMap" title="Interactive Mind Map">🧠</button>
         <button type="button" class="icon-btn ${state.tocOpen ? "active" : ""}" id="btnToggleToc" title="Table of Contents">≡</button>
       </div>
     </div>
@@ -537,6 +539,13 @@ function renderReaderView() {
 
     ${tagsHtml}
     ${calloutHtml}
+
+    <div id="mindMapPanel" class="mindmap-panel ${state.mindMapOpen ? "" : "hidden"}">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <strong style="font-size:12px;color:var(--text-secondary);">🧠 Article Mind Map (click any node to jump)</strong>
+      </div>
+      ${renderMindMapSvg(toc, art.title)}
+    </div>
 
     <div id="markdownBody" class="markdown-body">${bodyHtml}</div>
 
@@ -595,6 +604,30 @@ function renderReaderView() {
   bindReaderInteractions(art);
 }
 
+function hydrateArticleDiagrams(mdBody) {
+  if (!mdBody) return;
+  const krokiBoxes = mdBody.querySelectorAll(".kroki-diagram[data-kroki-type]");
+  krokiBoxes.forEach(async (box) => {
+    const diagramType = box.getAttribute("data-kroki-type");
+    const source = box.getAttribute("data-kroki-src") || "";
+    if (!diagramType || !source) return;
+    try {
+      const res = await api("/api/diagrams/kroki", {
+        method: "POST",
+        body: { diagram_type: diagramType, source },
+      });
+      if (res && res.svg && document.body.contains(box)) {
+        box.innerHTML = res.svg;
+      }
+    } catch (err) {
+      const status = box.querySelector(".kroki-status");
+      const pre = box.querySelector(".kroki-fallback");
+      if (status) status.textContent = `Kroki (${diagramType}) unavailable: ${err.message}`;
+      if (pre) pre.style.display = "block";
+    }
+  });
+}
+
 function bindReaderInteractions(art) {
   document.getElementById("btnVerifyArticle")?.addEventListener("click", async () => {
     await api(`/api/articles/${encodeURIComponent(art.id)}/verify`, { method: "POST", body: {} });
@@ -606,6 +639,17 @@ function bindReaderInteractions(art) {
     state.tocOpen = !state.tocOpen;
     document.getElementById("tocPanel")?.classList.toggle("hidden", !state.tocOpen);
     document.getElementById("btnToggleToc")?.classList.toggle("active", state.tocOpen);
+  });
+  document.getElementById("btnToggleMindMap")?.addEventListener("click", () => {
+    state.mindMapOpen = !state.mindMapOpen;
+    document.getElementById("mindMapPanel")?.classList.toggle("hidden", !state.mindMapOpen);
+    document.getElementById("btnToggleMindMap")?.classList.toggle("active", state.mindMapOpen);
+  });
+  document.querySelectorAll("#mindMapPanel [data-toc-id]").forEach((node) => {
+    node.addEventListener("click", () => {
+      const targetId = node.getAttribute("data-toc-id");
+      if (targetId) document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   });
 
   // Dropdown toggles
@@ -648,8 +692,9 @@ function bindReaderInteractions(art) {
     await loadBootstrap();
   });
 
-  // Code copy & wiki links inside markdown
+  // Code copy, wiki links & Kroki/Mermaid diagram hydration
   const mdBody = document.getElementById("markdownBody");
+  hydrateArticleDiagrams(mdBody);
   mdBody?.querySelectorAll(".code-copy-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       navigator.clipboard?.writeText(btn.dataset.copyCode || "");
@@ -1476,14 +1521,17 @@ function openAskKbModal() {
 function openImportModal() {
   openModal(`
     <div class="modal-header">
-      <h3 class="modal-title">📂 Import Docs, OpenAPI, or GitHub URL</h3>
+      <h3 class="modal-title">📂 Import Docs, Graphify, Repo Pack & Documents</h3>
       <button type="button" class="icon-btn" data-close-modal>✕</button>
     </div>
     <div class="modal-body">
       <div class="modal-tabs">
-        <button type="button" class="tab-pill active" data-imp-tab="dir">📁 Local Repo / Docs</button>
-        <button type="button" class="tab-pill" data-imp-tab="openapi">📜 OpenAPI / Swagger</button>
-        <button type="button" class="tab-pill" data-imp-tab="url">🌐 GitHub / Web URL</button>
+        <button type="button" class="tab-pill active" data-imp-tab="dir">📁 Local Docs</button>
+        <button type="button" class="tab-pill" data-imp-tab="graphify">🕸 Graphify / AST</button>
+        <button type="button" class="tab-pill" data-imp-tab="pack">📦 Repo Pack</button>
+        <button type="button" class="tab-pill" data-imp-tab="doc">📓 Notebook / PDF</button>
+        <button type="button" class="tab-pill" data-imp-tab="openapi">📜 OpenAPI</button>
+        <button type="button" class="tab-pill" data-imp-tab="url">🌐 Web URL</button>
       </div>
 
       <div id="impTabDir" style="display:flex;flex-direction:column;gap:12px;">
@@ -1508,6 +1556,72 @@ function openImportModal() {
         </div>
         <div id="impFilesList" style="max-height:240px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:8px;padding:10px;background:var(--bg-input);font-size:12.5px;color:var(--text-muted);">
           Enter a directory path and click <strong>Scan Directory</strong>.
+        </div>
+      </div>
+
+      <div id="impTabGraphify" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <label class="field-label">Workspace Directory or graphify-out/graph.json Path</label>
+          <input id="gfPath" class="input-control" value="." placeholder="/path/to/repo or /path/to/graphify-out/graph.json" />
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">Target Project Space</label>
+            <input id="gfProj" class="input-control" value="Architecture" />
+          </div>
+          <div>
+            <label class="field-label">Folder Path</label>
+            <input id="gfFolder" class="input-control" value="Codebase Graph" />
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+          <input type="checkbox" id="gfUseAi" /> Enhance architecture overview with AI
+        </label>
+        <div class="muted" style="font-size:12px;">
+          Auto-loads <code>graphify-out/graph.json</code> if present, or runs DevKB's built-in Python/JS/TS/Go AST graph scanner.
+        </div>
+      </div>
+
+      <div id="impTabPack" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <label class="field-label">Repository Directory (Repomix / Gitingest-style Pack)</label>
+          <input id="packDir" class="input-control" value="." placeholder="/path/to/repo" />
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">Target Project Space (blank = folder name)</label>
+            <input id="packProj" class="input-control" placeholder="My Service" />
+          </div>
+          <div>
+            <label class="field-label">Folder Path</label>
+            <input id="packFolder" class="input-control" value="Onboarding" />
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+          <input type="checkbox" id="packUseAi" checked /> Generate AI-synthesized Onboarding Guide (uncheck for raw digest)
+        </label>
+      </div>
+
+      <div id="impTabDoc" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <label class="field-label">Select Document (.ipynb, .pdf, .docx, .pptx, .xlsx)</label>
+          <input id="docImpFile" type="file" class="input-control" accept=".ipynb,.pdf,.docx,.pptx,.xlsx" />
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">Target Project Space</label>
+            <input id="docImpProj" class="input-control" value="Imported Docs" />
+          </div>
+          <div>
+            <label class="field-label">Folder Path</label>
+            <input id="docImpFolder" class="input-control" value="Documents" />
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+          <input type="checkbox" id="docImpAi" /> Structure extracted content into a polished KB guide with AI
+        </label>
+        <div class="muted" style="font-size:12px;">
+          Jupyter <code>.ipynb</code> notebooks convert natively with zero dependencies; Office/PDF files use optional <code>markitdown</code> CLI if installed.
         </div>
       </div>
 
@@ -1559,15 +1673,31 @@ function openImportModal() {
 
   let impMode = "dir";
   const runBtn = document.getElementById("btnRunImport");
+  const tabMap = {
+    dir: "impTabDir",
+    graphify: "impTabGraphify",
+    pack: "impTabPack",
+    doc: "impTabDoc",
+    openapi: "impTabOpenapi",
+    url: "impTabUrl",
+  };
+  const labelMap = {
+    dir: "Import Selected",
+    graphify: "Import Code Graph",
+    pack: "Generate Onboarding Pack",
+    doc: "Convert & Import Document",
+    openapi: "Import OpenAPI Spec",
+    url: "Import URL",
+  };
   document.querySelectorAll("[data-imp-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       impMode = btn.dataset.impTab;
       document.querySelectorAll("[data-imp-tab]").forEach((b) => b.classList.toggle("active", b === btn));
-      document.getElementById("impTabDir").classList.toggle("hidden", impMode !== "dir");
-      document.getElementById("impTabOpenapi").classList.toggle("hidden", impMode !== "openapi");
-      document.getElementById("impTabUrl").classList.toggle("hidden", impMode !== "url");
+      Object.entries(tabMap).forEach(([k, id]) => {
+        document.getElementById(id)?.classList.toggle("hidden", impMode !== k);
+      });
       runBtn.disabled = impMode === "dir" && !document.querySelectorAll(".imp-file-cb:checked").length;
-      runBtn.textContent = impMode === "dir" ? "Import Selected" : impMode === "openapi" ? "Import OpenAPI Spec" : "Import URL";
+      runBtn.textContent = labelMap[impMode] || "Import";
     });
   });
 
@@ -1604,6 +1734,59 @@ function openImportModal() {
     runBtn.disabled = true;
     runBtn.textContent = "Importing...";
     try {
+      if (impMode === "graphify") {
+        const res = await api("/api/import/graphify", {
+          method: "POST",
+          body: {
+            path: document.getElementById("gfPath").value.trim() || ".",
+            project: document.getElementById("gfProj").value.trim() || "Architecture",
+            folder: document.getElementById("gfFolder").value.trim() || "Codebase Graph",
+            use_ai: document.getElementById("gfUseAi").checked,
+          },
+        });
+        closeModal();
+        toast(`Imported ${res.nodes} nodes (${res.source}) into [${res.article.id}]`, "success");
+        await loadBootstrap(res.article.id);
+        return;
+      }
+      if (impMode === "pack") {
+        const res = await api("/api/import/repo-pack", {
+          method: "POST",
+          body: {
+            directory: document.getElementById("packDir").value.trim() || ".",
+            project: document.getElementById("packProj").value.trim(),
+            folder: document.getElementById("packFolder").value.trim() || "Onboarding",
+            use_ai: document.getElementById("packUseAi").checked,
+          },
+        });
+        closeModal();
+        toast(`Packed ${res.files_packed} files into [${res.article.id}]`, "success");
+        await loadBootstrap(res.article.id);
+        return;
+      }
+      if (impMode === "doc") {
+        const fileEl = document.getElementById("docImpFile");
+        const f = fileEl?.files?.[0];
+        if (!f) throw new Error("Please select a file first");
+        const buf = await f.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        for (let idx = 0; idx < bytes.length; idx++) binary += String.fromCharCode(bytes[idx]);
+        const res = await api("/api/import/rich", {
+          method: "POST",
+          body: {
+            filename: f.name,
+            content_base64: btoa(binary),
+            project: document.getElementById("docImpProj").value.trim() || "Imported Docs",
+            folder: document.getElementById("docImpFolder").value.trim() || "Documents",
+            use_ai: document.getElementById("docImpAi").checked,
+          },
+        });
+        closeModal();
+        toast(`Converted ${f.name} (${res.converter}) -> [${res.article.id}]`, "success");
+        await loadBootstrap(res.article.id);
+        return;
+      }
       if (impMode === "openapi") {
         const res = await api("/api/import/openapi", {
           method: "POST",
@@ -1731,6 +1914,10 @@ async function openProvidersModal() {
           <input id="cfgAuthor" class="input-control" value="${escapeHtml(state.config?.default_author || "Developer")}" />
         </div>
       </div>
+      <div>
+        <label class="field-label">Kroki Diagram Server URL (D2, PlantUML, Graphviz, Excalidraw, BPMN)</label>
+        <input id="cfgKrokiUrl" class="input-control" placeholder="https://kroki.io" value="${escapeHtml(state.config?.kroki_url || "https://kroki.io")}" />
+      </div>
       <div class="provider-card">
         <div class="provider-head">
           <div>
@@ -1828,6 +2015,7 @@ async function openProvidersModal() {
       body: {
         active_provider: document.getElementById("cfgActiveProvider").value,
         default_author: document.getElementById("cfgAuthor").value.trim(),
+        kroki_url: document.getElementById("cfgKrokiUrl")?.value.trim() || "https://kroki.io",
         providers,
       },
     });
@@ -2019,11 +2207,21 @@ async function openGitSyncModal() {
     </div>
     <div class="modal-footer">
       <button type="button" class="btn" data-close-modal>Close</button>
+      ${st.is_git && !state.readonly ? `<button type="button" class="btn" id="btnInstallGitHook" title="Install Git pre-commit hook to check KB drift">🛡 Install Drift Hook</button>` : ""}
       ${!st.is_git || !st.remote_url ? `<button type="button" class="btn" id="btnGitInitRun">${st.is_git ? "Save Remote" : "Initialize Git"}</button>` : ""}
       ${st.is_git && st.dirty ? `<button type="button" class="btn btn-primary" id="btnGitCommitRun">Commit KB Changes</button>` : ""}
       ${st.is_git && st.remote_url ? `<button type="button" class="btn btn-ai" id="btnGitPushRun">⬆ Push to Origin</button>` : ""}
     </div>
   `);
+
+  document.getElementById("btnInstallGitHook")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/git/install-hook", { method: "POST", body: { strict: false } });
+      toast(`Installed pre-commit drift hook at ${res.hook_path}`, "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
 
   document.getElementById("btnGitInitRun")?.addEventListener("click", async () => {
     try {
@@ -2064,63 +2262,50 @@ async function openGitSyncModal() {
   });
 }
 
-async function openKnowledgeGraphModal() {
-  const q = state.selectedProject ? `?project=${encodeURIComponent(state.selectedProject)}` : "";
+async function openKnowledgeGraphModal(includeCode = false) {
+  const params = new URLSearchParams();
+  if (state.selectedProject) params.set("project", state.selectedProject);
+  if (includeCode) params.set("include_code", "1");
+  const q = params.toString() ? `?${params.toString()}` : "";
   const graph = await api(`/api/graph${q}`);
-  const articles = (graph.nodes || []).filter((n) => n.type === "article");
-  const tags = (graph.nodes || []).filter((n) => n.type === "tag");
+  const allNodes = (graph.nodes || []).slice(0, 120);
+  const nodeIds = new Set(allNodes.map((n) => n.id));
+  const allEdges = (graph.edges || []).filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target));
 
-  const width = 760;
-  const height = Math.max(420, Math.max(articles.length, tags.length) * 68 + 80);
-  const pos = new Map();
-  articles.forEach((n, i) => {
-    pos.set(n.id, { x: 165, y: 48 + i * ((height - 80) / Math.max(1, articles.length)) });
+  const counts = { article: 0, tag: 0, code: 0 };
+  allNodes.forEach((n) => {
+    counts[n.type] = (counts[n.type] || 0) + 1;
   });
-  tags.forEach((n, i) => {
-    pos.set(n.id, { x: 585, y: 48 + i * ((height - 80) / Math.max(1, tags.length)) });
-  });
-
-  const edgeSvg = (graph.edges || []).map((e) => {
-    const a = pos.get(e.source);
-    const b = pos.get(e.target);
-    if (!a || !b) return "";
-    const isWiki = e.type === "wiki";
-    if (isWiki) {
-      const curveX = Math.max(30, a.x - 95);
-      return `<path d="M ${a.x - 75} ${a.y} Q ${curveX} ${(a.y + b.y) / 2} ${b.x - 75} ${b.y}" fill="none" stroke="var(--amber)" stroke-width="2" />`;
-    }
-    return `<line x1="${a.x + 85}" y1="${a.y}" x2="${b.x - 52}" y2="${b.y}" stroke="var(--border-strong)" stroke-width="1.2" stroke-dasharray="3,3" />`;
-  }).join("");
-
-  const artSvg = articles.map((n) => {
-    const p = pos.get(n.id);
-    const lbl = n.label.length > 22 ? `${n.label.slice(0, 20)}…` : n.label;
-    return `<g class="graph-node" data-graph-art="${escapeHtml(n.id)}" style="cursor:pointer;">
-      <rect x="${p.x - 85}" y="${p.y - 20}" width="170" height="40" rx="8" fill="var(--bg-surface)" stroke="var(--accent)" stroke-width="1.5"/>
-      <text x="${p.x}" y="${p.y - 3}" text-anchor="middle" fill="var(--accent)" font-size="10" font-family="var(--font-mono)">${escapeHtml(n.id)}</text>
-      <text x="${p.x}" y="${p.y + 11}" text-anchor="middle" fill="var(--text-strong)" font-size="11" font-weight="600">${escapeHtml(lbl)}</text>
-    </g>`;
-  }).join("");
-
-  const tagSvg = tags.map((n) => {
-    const p = pos.get(n.id);
-    return `<g>
-      <rect x="${p.x - 52}" y="${p.y - 14}" width="104" height="28" rx="14" fill="var(--bg-elevated)" stroke="var(--green)" stroke-width="1.2"/>
-      <text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="var(--green)" font-size="11">${escapeHtml(n.label)}</text>
-    </g>`;
-  }).join("");
 
   openModal(`
     <div class="modal-header">
-      <h3 class="modal-title">🕸 Interactive Knowledge Graph (${articles.length} Articles • ${tags.length} Tags)</h3>
+      <h3 class="modal-title">🕸 Interactive Knowledge Graph (${counts.article} Articles • ${counts.tag} Tags${counts.code ? ` • ${counts.code} Code Nodes` : ""})</h3>
       <button type="button" class="icon-btn" data-close-modal>✕</button>
     </div>
     <div class="modal-body">
-      <div style="font-size:12px;color:var(--text-secondary);">
-        Blue boxes = Articles (click any article to open) • Amber curves = <code>[[ID]]</code> Wiki Links • Green pills = Tags
+      <div class="graph-toolbar">
+        <input id="graphFilterInput" class="input-control" style="max-width:240px;" placeholder="Filter nodes (title, tag, module)..." />
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+          <input type="checkbox" id="graphIncludeCode" ${includeCode ? "checked" : ""} />
+          Include Code Modules & Symbols (${escapeHtml(graph.code_source || "AST / Graphify")})
+        </label>
+        <div style="margin-left:auto;display:flex;gap:6px;">
+          <button type="button" class="btn btn-sm" id="graphZoomOut" title="Zoom out">－</button>
+          <button type="button" class="btn btn-sm" id="graphZoomIn" title="Zoom in">＋</button>
+          <button type="button" class="btn btn-sm" id="graphResetBtn">Reset View</button>
+        </div>
+      </div>
+      <div class="graph-legend">
+        <span><span class="graph-legend-dot" style="background:var(--accent)"></span>Article (click to open, drag to move)</span>
+        <span><span class="graph-legend-dot" style="background:var(--green)"></span>Tag</span>
+        <span><span class="graph-legend-dot" style="background:#a78bfa"></span>Code Module / Symbol</span>
+        <span><span class="graph-legend-dot" style="background:var(--amber)"></span>Wiki Link</span>
+        <span><span class="graph-legend-dot" style="background:#38bdf8"></span>Documents Code</span>
       </div>
       <div class="graph-canvas-wrap">
-        <svg viewBox="0 0 ${width} ${height}" width="100%">${edgeSvg}${artSvg}${tagSvg}</svg>
+        <svg id="graphSvgCanvas" viewBox="0 0 820 460" width="100%" height="460" style="display:block;touch-action:none;user-select:none;">
+          <g id="graphViewport"></g>
+        </svg>
       </div>
     </div>
     <div class="modal-footer">
@@ -2128,12 +2313,226 @@ async function openKnowledgeGraphModal() {
     </div>
   `);
 
-  document.querySelectorAll("[data-graph-art]").forEach((el) => {
-    el.addEventListener("click", () => {
-      closeModal();
-      selectArticle(el.dataset.graphArt);
-    });
+  document.getElementById("graphIncludeCode")?.addEventListener("change", (e) => {
+    openKnowledgeGraphModal(e.target.checked);
   });
+
+  const svgEl = document.getElementById("graphSvgCanvas");
+  const viewport = document.getElementById("graphViewport");
+  if (!svgEl || !viewport) return;
+
+  const W = 820;
+  const H = 460;
+  // Deterministic initial placement + force simulation
+  const simNodes = allNodes.map((n, i) => {
+    const angle = (i / Math.max(1, allNodes.length)) * Math.PI * 2;
+    const radius = n.type === "article" ? 110 : n.type === "tag" ? 185 : 210;
+    return {
+      ...n,
+      x: W / 2 + Math.cos(angle) * radius,
+      y: H / 2 + Math.sin(angle) * radius,
+      vx: 0,
+      vy: 0,
+    };
+  });
+  const byId = new Map(simNodes.map((n) => [n.id, n]));
+
+  // Run synchronous force ticks for instant crisp layout
+  for (let tick = 0; tick < 110; tick++) {
+    for (let i = 0; i < simNodes.length; i++) {
+      for (let j = i + 1; j < simNodes.length; j++) {
+        const a = simNodes[i];
+        const b = simNodes[j];
+        const dx = b.x - a.x || 0.5;
+        const dy = b.y - a.y || 0.5;
+        const d2 = Math.max(140, dx * dx + dy * dy);
+        const f = 1400 / d2;
+        const invD = 1 / Math.sqrt(d2);
+        a.vx -= dx * invD * f;
+        a.vy -= dy * invD * f;
+        b.vx += dx * invD * f;
+        b.vy += dy * invD * f;
+      }
+    }
+    for (const e of allEdges) {
+      const s = byId.get(e.source);
+      const t = byId.get(e.target);
+      if (!s || !t) continue;
+      const dx = t.x - s.x;
+      const dy = t.y - s.y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const targetLen = e.type === "tag" ? 95 : 125;
+      const f = (d - targetLen) * 0.04;
+      s.vx += (dx / d) * f;
+      s.vy += (dy / d) * f;
+      t.vx -= (dx / d) * f;
+      t.vy -= (dy / d) * f;
+    }
+    for (const n of simNodes) {
+      n.vx += (W / 2 - n.x) * 0.012;
+      n.vy += (H / 2 - n.y) * 0.012;
+      n.vx *= 0.82;
+      n.vy *= 0.82;
+      n.x = Math.max(55, Math.min(W - 55, n.x + n.vx));
+      n.y = Math.max(35, Math.min(H - 35, n.y + n.vy));
+    }
+  }
+
+  let panX = 0;
+  let panY = 0;
+  let scale = 1;
+  let hoveredId = null;
+  let filterText = "";
+
+  const adj = new Map();
+  for (const n of simNodes) adj.set(n.id, new Set([n.id]));
+  for (const e of allEdges) {
+    adj.get(e.source)?.add(e.target);
+    adj.get(e.target)?.add(e.source);
+  }
+
+  function renderGraph() {
+    viewport.setAttribute("transform", `translate(${panX.toFixed(1)}, ${panY.toFixed(1)}) scale(${scale.toFixed(3)})`);
+    const qLower = filterText.trim().toLowerCase();
+    const matchSet = new Set();
+    if (qLower) {
+      for (const n of simNodes) {
+        if (`${n.id} ${n.label}`.toLowerCase().includes(qLower)) matchSet.add(n.id);
+      }
+    }
+    const activeSet = hoveredId ? adj.get(hoveredId) : qLower ? matchSet : null;
+
+    const edgesHtml = allEdges.map((e) => {
+      const s = byId.get(e.source);
+      const t = byId.get(e.target);
+      if (!s || !t) return "";
+      const dimmed = activeSet && !(activeSet.has(s.id) && activeSet.has(t.id));
+      const stroke =
+        e.type === "wiki" ? "var(--amber)"
+          : e.type === "documents" ? "#38bdf8"
+          : e.type === "imports" || e.type === "calls" ? "#a78bfa"
+          : "var(--border-strong)";
+      const dash = e.type === "tag" ? `stroke-dasharray="3,3"` : "";
+      const widthAttr = e.type === "wiki" || e.type === "documents" ? "2" : "1.2";
+      return `<line class="graph-edge${dimmed ? " dimmed" : ""}" x1="${s.x.toFixed(1)}" y1="${s.y.toFixed(1)}" x2="${t.x.toFixed(1)}" y2="${t.y.toFixed(1)}" stroke="${stroke}" stroke-width="${widthAttr}" ${dash} />`;
+    }).join("");
+
+    const nodesHtml = simNodes.map((n) => {
+      const dimmed = activeSet && !activeSet.has(n.id);
+      const lbl = n.label.length > 20 ? `${n.label.slice(0, 18)}…` : n.label;
+      if (n.type === "article") {
+        return `<g class="graph-node${dimmed ? " dimmed" : ""}" data-node-id="${escapeHtml(n.id)}" data-node-type="article" transform="translate(${n.x.toFixed(1)}, ${n.y.toFixed(1)})">
+          <rect x="-66" y="-17" width="132" height="34" rx="8" fill="var(--bg-surface)" stroke="var(--accent)" stroke-width="1.6"/>
+          <text x="0" y="-2" text-anchor="middle" fill="var(--accent)" font-size="9.5" font-family="var(--font-mono)">${escapeHtml(n.id)}</text>
+          <text x="0" y="10" text-anchor="middle" fill="var(--text-strong)" font-size="10.5" font-weight="600">${escapeHtml(lbl)}</text>
+        </g>`;
+      }
+      if (n.type === "code") {
+        return `<g class="graph-node${dimmed ? " dimmed" : ""}" data-node-id="${escapeHtml(n.id)}" data-node-type="code" transform="translate(${n.x.toFixed(1)}, ${n.y.toFixed(1)})">
+          <rect x="-58" y="-13" width="116" height="26" rx="6" fill="var(--bg-elevated)" stroke="#a78bfa" stroke-width="1.3"/>
+          <text x="0" y="4" text-anchor="middle" fill="#c4b5fd" font-size="10" font-family="var(--font-mono)">${escapeHtml(lbl)}</text>
+        </g>`;
+      }
+      return `<g class="graph-node${dimmed ? " dimmed" : ""}" data-node-id="${escapeHtml(n.id)}" data-node-type="tag" transform="translate(${n.x.toFixed(1)}, ${n.y.toFixed(1)})">
+        <rect x="-46" y="-12" width="92" height="24" rx="12" fill="var(--bg-elevated)" stroke="var(--green)" stroke-width="1.2"/>
+        <text x="0" y="4" text-anchor="middle" fill="var(--green)" font-size="10.5">${escapeHtml(lbl)}</text>
+      </g>`;
+    }).join("");
+
+    viewport.innerHTML = `${edgesHtml}${nodesHtml}`;
+    viewport.querySelectorAll(".graph-node").forEach((el) => {
+      el.addEventListener("mouseenter", () => {
+        if (draggingNode) return;
+        hoveredId = el.dataset.nodeId;
+        renderGraph();
+      });
+      el.addEventListener("mouseleave", () => {
+        if (draggingNode) return;
+        hoveredId = null;
+        renderGraph();
+      });
+      el.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        draggingNode = byId.get(el.dataset.nodeId);
+        dragStart = { x: e.clientX, y: e.clientY, moved: false };
+      });
+    });
+  }
+
+  let draggingNode = null;
+  let panning = false;
+  let dragStart = { x: 0, y: 0, moved: false };
+
+  const onMouseMove = (e) => {
+    if (draggingNode) {
+      const dx = (e.clientX - dragStart.x) / scale;
+      const dy = (e.clientY - dragStart.y) / scale;
+      if (Math.abs(e.clientX - dragStart.x) > 3 || Math.abs(e.clientY - dragStart.y) > 3) dragStart.moved = true;
+      draggingNode.x += dx;
+      draggingNode.y += dy;
+      dragStart.x = e.clientX;
+      dragStart.y = e.clientY;
+      renderGraph();
+    } else if (panning) {
+      panX += e.clientX - dragStart.x;
+      panY += e.clientY - dragStart.y;
+      dragStart.x = e.clientX;
+      dragStart.y = e.clientY;
+      viewport.setAttribute("transform", `translate(${panX.toFixed(1)}, ${panY.toFixed(1)}) scale(${scale.toFixed(3)})`);
+    }
+  };
+  const onMouseUp = () => {
+    if (draggingNode && !dragStart.moved && draggingNode.type === "article") {
+      const artId = draggingNode.id;
+      draggingNode = null;
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      closeModal();
+      selectArticle(artId);
+      return;
+    }
+    draggingNode = null;
+    panning = false;
+  };
+
+  svgEl.addEventListener("mousedown", (e) => {
+    panning = true;
+    dragStart = { x: e.clientX, y: e.clientY, moved: false };
+  });
+  svgEl.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    scale = Math.max(0.35, Math.min(2.6, scale * factor));
+    viewport.setAttribute("transform", `translate(${panX.toFixed(1)}, ${panY.toFixed(1)}) scale(${scale.toFixed(3)})`);
+  }, { passive: false });
+
+  window.addEventListener("mousemove", onMouseMove);
+  window.addEventListener("mouseup", onMouseUp);
+
+  document.getElementById("graphFilterInput")?.addEventListener("input", (e) => {
+    filterText = e.target.value;
+    renderGraph();
+  });
+  document.getElementById("graphZoomIn")?.addEventListener("click", () => {
+    scale = Math.min(2.6, scale * 1.2);
+    viewport.setAttribute("transform", `translate(${panX.toFixed(1)}, ${panY.toFixed(1)}) scale(${scale.toFixed(3)})`);
+  });
+  document.getElementById("graphZoomOut")?.addEventListener("click", () => {
+    scale = Math.max(0.35, scale / 1.2);
+    viewport.setAttribute("transform", `translate(${panX.toFixed(1)}, ${panY.toFixed(1)}) scale(${scale.toFixed(3)})`);
+  });
+  document.getElementById("graphResetBtn")?.addEventListener("click", () => {
+    panX = 0;
+    panY = 0;
+    scale = 1;
+    hoveredId = null;
+    filterText = "";
+    const inp = document.getElementById("graphFilterInput");
+    if (inp) inp.value = "";
+    renderGraph();
+  });
+
+  renderGraph();
 }
 
 async function openDriftAuditModal() {

@@ -20,7 +20,14 @@ from devkb.ai import (
     generate_kb_entry,
     hybrid_search,
 )
-from devkb.importer import import_markdown_files, import_openapi_spec, import_url_to_kb
+from devkb.importer import (
+    generate_repo_onboarding_pack,
+    import_graphify_to_kb,
+    import_markdown_files,
+    import_openapi_spec,
+    import_rich_document,
+    import_url_to_kb,
+)
 from devkb.mcp import serve_mcp_stdio
 from devkb.server import run_server
 from devkb.store import KnowledgeBaseStore
@@ -166,6 +173,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_url.add_argument("--template", default="how-to", choices=["how-to", "troubleshooting", "adr", "api-reference", "onboarding"])
     p_url.add_argument("--no-ai", action="store_true", help="Import raw content without AI structuring")
     p_url.add_argument("--provider", help="AI provider override")
+
+    # from-graphify
+    p_graphify = sub.add_parser("from-graphify", help="Import Graphify graph.json / repo AST architecture map into KB")
+    p_graphify.add_argument("path", nargs="?", default=".", help="Workspace dir or path to graphify-out/graph.json")
+    p_graphify.add_argument("--project", default="Architecture", help="Target project space")
+    p_graphify.add_argument("--folder", default="Codebase Graph", help="Target folder")
+    p_graphify.add_argument("--ai", action="store_true", help="Generate AI architectural summary instead of deterministic overview")
+    p_graphify.add_argument("--provider", help="AI provider override")
+    p_graphify.add_argument("--model", help="AI model override")
+
+    # pack (Repomix / Gitingest style)
+    p_pack = sub.add_parser("pack", help="Pack a repository into a Developer Onboarding Pack KB article")
+    p_pack.add_argument("directory", nargs="?", default=".", help="Repository directory to pack")
+    p_pack.add_argument("--project", default="", help="Target project space (defaults to directory name)")
+    p_pack.add_argument("--folder", default="Onboarding", help="Target folder")
+    p_pack.add_argument("--no-ai", action="store_true", help="Generate raw structured repository digest without AI synthesis")
+    p_pack.add_argument("--provider", help="AI provider override")
+    p_pack.add_argument("--model", help="AI model override")
+
+    # import-doc (Jupyter .ipynb + MarkItDown for PDF/DOCX/PPTX/XLSX)
+    p_doc = sub.add_parser("import-doc", help="Import .ipynb notebooks cleanly or .pdf/.docx/.pptx/.xlsx via MarkItDown")
+    p_doc.add_argument("file", help="Path to .ipynb, .pdf, .docx, .pptx, or .xlsx file")
+    p_doc.add_argument("--project", default="Imported Docs", help="Target project space")
+    p_doc.add_argument("--folder", default="Documents", help="Target folder")
+    p_doc.add_argument("--ai", action="store_true", help="Synthesize imported document with AI")
+    p_doc.add_argument("--provider", help="AI provider override")
+    p_doc.add_argument("--model", help="AI model override")
+
+    # install-hook
+    p_hook = sub.add_parser("install-hook", help="Install a Git pre-commit hook to audit changed files for KB drift")
+    p_hook.add_argument("--strict", action="store_true", help="Block commit if KB drift warnings are found")
 
     return parser
 
@@ -467,6 +505,54 @@ def main(argv: Optional[List[str]] = None) -> int:
             provider=args.provider,
         )
         print(f"Imported [{art['id']}] {art['title']}")
+        return 0
+
+    if args.command == "from-graphify":
+        res = import_graphify_to_kb(
+            store=store,
+            target_path=args.path,
+            project_name=args.project,
+            folder=args.folder,
+            use_ai=bool(args.ai),
+            provider=args.provider,
+            model=args.model,
+        )
+        art = res["article"]
+        print(f"Imported code graph [{art['id']}] {art['title']} ({res['nodes']} nodes, {res['edges']} edges, source={res['source']})")
+        return 0
+
+    if args.command == "pack":
+        res = generate_repo_onboarding_pack(
+            store=store,
+            repo_dir=args.directory,
+            project_name=args.project,
+            folder=args.folder,
+            use_ai=not args.no_ai,
+            provider=args.provider,
+            model=args.model,
+        )
+        art = res["article"]
+        print(f"Generated onboarding pack [{art['id']}] {art['title']} ({res['files_packed']} files packed)")
+        return 0
+
+    if args.command == "import-doc":
+        res = import_rich_document(
+            store=store,
+            filename=Path(args.file).name,
+            file_path=args.file,
+            project_name=args.project,
+            folder=args.folder,
+            use_ai=bool(args.ai),
+            provider=args.provider,
+            model=args.model,
+        )
+        art = res["article"]
+        print(f"Imported document [{art['id']}] {art['title']} (converter={res['converter']})")
+        return 0
+
+    if args.command == "install-hook":
+        res = store.install_git_hook(strict=bool(args.strict))
+        print(f"Installed pre-commit drift hook at {res['hook_path']} (strict={res['strict']})")
         return 0
 
     return 0

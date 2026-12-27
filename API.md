@@ -1375,6 +1375,52 @@ Stages all changes inside the KB root (`git add .`) and commits them with the gi
 
 ---
 
+### Graphify, Repo Pack, Rich Documents, Kroki & Git Hook Endpoints
+
+#### `GET /api/graph`
+
+Returns articles, tags, wiki-link edges, and optionally codebase AST / Graphify nodes (`include_code=1`) with `documents` edges linking KB articles to the code files they reference.
+
+- **Query Parameters:** `project` *(optional slug)*, `include_code` (`1` or `true`), `workspace` *(optional path)*.
+- **Response (`200 OK`):** `{"nodes": [...], "edges": [...], "code_source": "ast-scanner" | "graphify:..."}`
+
+#### `POST /api/diagrams/kroki`
+
+Renders D2, PlantUML, Graphviz/DOT, Excalidraw, BPMN, or C4 diagrams via configured `kroki_url` (default `https://kroki.io`) and caches resulting SVG files in `.devkb/diagram_cache/`.
+
+- **Request Body:** `{"diagram_type": "d2", "source": "a -> b", "kroki_url": "..."}`
+- **Response (`200 OK`):** `{"svg": "<svg>...</svg>", "cached": false, "diagram_type": "d2"}`
+
+#### `POST /api/import/graphify`
+
+Imports `graphify-out/graph.json` (if found) or runs the built-in Python/JS/TS/Go AST scanner to generate an Architecture KB article. *(Blocked in `--readonly` mode with `403`.)*
+
+- **Request Body:** `{"path": ".", "project": "Architecture", "folder": "Codebase Graph", "use_ai": false}`
+- **Response (`200 OK`):** `{"article": {...}, "nodes": 12, "edges": 8, "source": "ast-scanner"}`
+
+#### `POST /api/import/repo-pack`
+
+Generates a Repomix/Gitingest-style Developer Onboarding Pack article from a repository directory. *(Blocked in `--readonly` mode with `403`.)*
+
+- **Request Body:** `{"directory": ".", "project": "", "folder": "Onboarding", "use_ai": true}`
+- **Response (`200 OK`):** `{"article": {...}, "files_packed": 24}`
+
+#### `POST /api/import/rich`
+
+Converts Jupyter `.ipynb` notebooks natively or `.pdf`/`.docx`/`.pptx`/`.xlsx` documents via `markitdown` into a KB article. *(Blocked in `--readonly` mode with `403`.)*
+
+- **Request Body:** `{"filename": "notes.ipynb", "content_base64": "...", "project": "Imported Docs", "folder": "Documents", "use_ai": false}`
+- **Response (`200 OK`):** `{"article": {...}, "converter": "ipynb-native"}`
+
+#### `POST /api/git/install-hook`
+
+Installs `.git/hooks/pre-commit` to run `dev-kb check-drift`. *(Blocked in `--readonly` mode with `403`.)*
+
+- **Request Body:** `{"strict": false}`
+- **Response (`200 OK`):** `{"installed": true, "hook_path": ".../.git/hooks/pre-commit", "strict": false}`
+
+---
+
 ### Export & Static Asset Endpoints
 
 #### `GET /api/export`
@@ -1520,6 +1566,9 @@ Request:
 | `list_articles` | Yes | — | `project_slug` (string) |
 | `create_article` | **No** | `title` (string), `body` (string) | `project` (string), `folder` (string), `tags` (string[]) |
 | `update_article` | **No** | `article_id` (string) | `title`, `folder`, `body`, `tags` |
+| `verify_article` | **No** | `article_id` (string) | `review_days` (integer) |
+| `check_drift` | Yes | — | `project_slug` (string), `workspace` (string) |
+| `query_code_graph` | Yes | `query` (string) | `workspace` (string) |
 | `ask_kb` | Yes | `question` (string) | `project_slug` (string), `provider` (string) |
 
 #### `tools/call`

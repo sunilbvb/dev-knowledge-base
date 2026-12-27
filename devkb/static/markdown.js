@@ -292,12 +292,38 @@ export function renderMarkdown(markdown) {
       }
       i++;
       const rawCode = codeLines.join("\n");
-      if (lang.toLowerCase() === "mermaid") {
+      const lowerLang = lang.toLowerCase();
+      if (lowerLang === "mermaid") {
         const svg = renderMermaidSvg(rawCode);
-        if (svg) {
-          htmlParts.push(`<div class="mermaid-box">${svg}</div>`);
-          continue;
-        }
+        htmlParts.push(
+          `<div class="mermaid-box mermaid-live" data-mermaid-src="${escapeHtml(rawCode)}">${
+            svg || `<pre class="mermaid-fallback">${escapeHtml(rawCode)}</pre>`
+          }</div>`
+        );
+        continue;
+      }
+      const krokiMap = {
+        d2: "d2",
+        plantuml: "plantuml",
+        puml: "plantuml",
+        graphviz: "graphviz",
+        dot: "graphviz",
+        excalidraw: "excalidraw",
+        bpmn: "bpmn",
+        c4plantuml: "c4plantuml",
+        structurizr: "structurizr",
+        svgbob: "svgbob",
+        pikchr: "pikchr",
+      };
+      if (krokiMap[lowerLang]) {
+        const kType = krokiMap[lowerLang];
+        htmlParts.push(
+          `<div class="mermaid-box kroki-diagram" data-kroki-type="${escapeHtml(kType)}" data-kroki-src="${escapeHtml(rawCode)}">` +
+            `<div class="kroki-status muted">Rendering ${escapeHtml(kType)} diagram via Kroki...</div>` +
+            `<pre class="kroki-fallback" style="display:none">${escapeHtml(rawCode)}</pre>` +
+          `</div>`
+        );
+        continue;
       }
       const encoded = escapeHtml(rawCode);
       htmlParts.push(
@@ -428,6 +454,82 @@ export function renderMarkdown(markdown) {
   }
 
   return { html: htmlParts.join("\n"), toc };
+}
+
+export function renderMindMapSvg(toc, rootTitle = "Article") {
+  const items = Array.isArray(toc) ? toc : [];
+  if (!items.length) {
+    return `<div class="muted" style="padding:16px;font-size:12.5px">Add Markdown headings (#, ##, ###) to visualize an interactive Mind Map.</div>`;
+  }
+  const branches = [];
+  let currentL2 = null;
+  for (const h of items) {
+    if (h.level <= 2 || !currentL2) {
+      currentL2 = { text: h.text, id: h.id, children: [] };
+      branches.push(currentL2);
+    } else {
+      currentL2.children.push({ text: h.text, id: h.id });
+    }
+  }
+  const rowH = 34;
+  let totalRows = 0;
+  for (const b of branches) {
+    b.rows = Math.max(1, b.children.length);
+    b.startRow = totalRows;
+    totalRows += b.rows;
+  }
+  const height = Math.max(200, totalRows * rowH + 40);
+  const width = 760;
+  const rootX = 24;
+  const rootW = 160;
+  const rootY = height / 2;
+  const l2X = 260;
+  const l2W = 185;
+  const l3X = 520;
+  const l3W = 215;
+  const palette = ["#4c8dff", "#34d399", "#f59e0b", "#a78bfa", "#f472b6", "#38bdf8"];
+
+  const paths = [];
+  const nodes = [];
+  const trunc = (t, n) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+
+  nodes.push(
+    `<g class="mindmap-node" data-toc-id="">` +
+      `<rect x="${rootX}" y="${rootY - 18}" width="${rootW}" height="36" rx="18" fill="var(--accent-bg)" stroke="var(--accent)" stroke-width="2"/>` +
+      `<text x="${rootX + rootW / 2}" y="${rootY + 4}" text-anchor="middle" fill="var(--text-strong)" font-size="12.5" font-weight="700">${escapeHtml(trunc(rootTitle, 20))}</text>` +
+    `</g>`
+  );
+
+  branches.forEach((b, idx) => {
+    const color = palette[idx % palette.length];
+    const bCenterRow = b.startRow + (b.rows - 1) / 2;
+    const bY = 20 + bCenterRow * rowH + rowH / 2;
+    const mx = (rootX + rootW + l2X) / 2;
+    paths.push(
+      `<path d="M ${rootX + rootW} ${rootY} C ${mx} ${rootY}, ${mx} ${bY}, ${l2X} ${bY}" fill="none" stroke="${color}" stroke-width="2" opacity="0.85"/>`
+    );
+    nodes.push(
+      `<g class="mindmap-node" data-toc-id="${escapeHtml(b.id)}">` +
+        `<rect x="${l2X}" y="${bY - 13}" width="${l2W}" height="26" rx="7" fill="var(--bg-surface)" stroke="${color}" stroke-width="1.5"/>` +
+        `<text x="${l2X + 10}" y="${bY + 4}" fill="var(--text-strong)" font-size="11.5" font-weight="600">${escapeHtml(trunc(b.text, 24))}</text>` +
+      `</g>`
+    );
+    b.children.forEach((c, cIdx) => {
+      const cY = 20 + (b.startRow + cIdx) * rowH + rowH / 2;
+      const cmx = (l2X + l2W + l3X) / 2;
+      paths.push(
+        `<path d="M ${l2X + l2W} ${bY} C ${cmx} ${bY}, ${cmx} ${cY}, ${l3X} ${cY}" fill="none" stroke="${color}" stroke-width="1.4" opacity="0.65"/>`
+      );
+      nodes.push(
+        `<g class="mindmap-node" data-toc-id="${escapeHtml(c.id)}">` +
+          `<rect x="${l3X}" y="${cY - 11}" width="${l3W}" height="22" rx="6" fill="var(--bg-code)" stroke="var(--border-strong)" stroke-width="1"/>` +
+          `<text x="${l3X + 8}" y="${cY + 4}" fill="var(--text-secondary)" font-size="11">${escapeHtml(trunc(c.text, 29))}</text>` +
+        `</g>`
+      );
+    });
+  });
+
+  return `<svg class="mindmap-svg" viewBox="0 0 ${width} ${height}" width="100%" style="max-width:${width}px">${paths.join("")}${nodes.join("")}</svg>`;
 }
 
 export function renderDiff(diffText) {

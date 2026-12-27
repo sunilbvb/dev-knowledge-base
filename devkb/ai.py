@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -1499,8 +1500,16 @@ def check_code_drift(
     if git_log.returncode == 0:
         recent_git_files = {ln.strip() for ln in git_log.stdout.splitlines() if ln.strip()}
 
+    # Build AST/code symbol index when checking a real project workspace
+    code_graph = store.build_code_graph(workspace_dir=root)
+    known_symbols: set[str] = set()
+    for cn in code_graph.get("nodes", []):
+        for s in cn.get("symbols", []):
+            known_symbols.add(s)
+
     articles = store.list_articles(project_slug=project_slug, include_body=True)
     path_re = re.compile(r"`([a-zA-Z0-9_./-]+\.[a-zA-Z0-9]{1,8})`")
+    sym_re = re.compile(r"`([A-Za-z_][A-Za-z0-9_]{2,})\(\)`")
     reports: List[Dict[str, Any]] = []
 
     for art in articles:
@@ -1513,6 +1522,7 @@ def check_code_drift(
         ]
         missing_paths: List[str] = []
         changed_paths: List[str] = []
+        missing_symbols: List[str] = []
         for ref in file_refs:
             clean = ref.lstrip("./")
             if clean.startswith(("http", "localhost")):
@@ -1530,16 +1540,24 @@ def check_code_drift(
             if clean in recent_git_files:
                 changed_paths.append(ref)
 
+        # AST symbol drift check: only flag `func_name()` when the article references a file in this workspace
+        if known_symbols and any(not p.startswith(("path/", "usr/")) and (root / p.lstrip("./")).exists() for p in file_refs):
+            for sym in sorted(set(sym_re.findall(body))):
+                if sym not in known_symbols and sym not in ("print", "len", "str", "int", "dict", "list", "set"):
+                    missing_symbols.append(sym)
+
         ver_status = art.get("verification_status", "unverified")
         drift_reasons: List[str] = []
         if missing_paths:
             drift_reasons.append(f"Missing referenced file(s): {', '.join(missing_paths[:4])}")
+        if missing_symbols:
+            drift_reasons.append(f"Missing referenced symbol(s): {', '.join(missing_symbols[:4])}")
         if changed_paths:
             drift_reasons.append(f"Referenced file(s) changed in recent commits: {', '.join(changed_paths[:4])}")
         if ver_status == "due":
             drift_reasons.append(f"Verification overdue ({art.get('days_since_verified')}d > {art.get('review_days')}d)")
 
-        status = "drift" if missing_paths else ("review" if drift_reasons else "ok")
+        status = "drift" if (missing_paths or missing_symbols) else ("review" if drift_reasons else "ok")
         reports.append(
             {
                 "id": art["id"],
@@ -1551,6 +1569,7 @@ def check_code_drift(
                 "verification_status": ver_status,
                 "verified_at": art.get("verified_at", ""),
                 "missing_paths": missing_paths,
+                "missing_symbols": missing_symbols,
                 "changed_paths": changed_paths,
                 "reasons": drift_reasons,
             }
@@ -1624,3 +1643,42 @@ def capture_error_log(
         "generated": generated,
         "article": saved_article,
     }
+
+
+def render_kroki_diagram(
+    store: KnowledgeBaseStore,
+    diagram_type: str,
+    source: str,
+    kroki_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Render D2, PlantUML, Graphviz, Mermaid, or Excalidraw via Kroki with local SVG disk caching."""
+    dtype = re.sub(r"[^a-zA-Z0-9_-]", "", diagram_type.lower().strip())
+    if not dtype or not source.strip():
+        raise ValueError("diagram_type and source are required")
+    base = (kroki_url or store.get_config().get("kroki_url") or "https://kroki.io").strip().rstrip("/")
+    digest = hashlib.sha256(f"{dtype}\n{source}".encode("utf-8")).hexdigest()[:24]
+    cache_dir = store.meta_dir / "diagram_cache"
+    cache_file = cache_dir / f"{dtype}-{digest}.svg"
+    if cache_file.is_file():
+        return {"svg": cache_file.read_text(encoding="utf-8"), "cached": True, "diagram_type": dtype}
+
+    url = f"{base}/{dtype}/svg"
+    req = urllib.request.Request(
+        url,
+        data=source.encode("utf-8"),
+        headers={"Content-Type": "text/plain; charset=utf-8", "Accept": "image/svg+xml", "User-Agent": "DevKB"},
+        method="POST",
+    )
+    is_local = any(host in url for host in ("//localhost", "//127.0.0.1", "//[::1]"))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if is_local else urllib.request.build_opener()
+    try:
+        with opener.open(req, timeout=15) as resp:
+            svg = resp.read().decode("utf-8", errors="replace")
+    except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+        raise AIProviderError(f"Kroki render failed ({url}): {exc}") from exc
+
+    if "<svg" not in svg.lower():
+        raise AIProviderError("Kroki returned non-SVG output.")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text(svg, encoding="utf-8")
+    return {"svg": svg, "cached": False, "diagram_type": dtype}

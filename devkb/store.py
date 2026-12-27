@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import difflib
 import html
 import json
@@ -9,6 +10,7 @@ import mimetypes
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +21,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "workspace_name": "DevKB Workspace",
     "default_author": "Developer",
     "default_project": "engineering-playbook",
+    "kroki_url": os.environ.get("KROKI_URL", "https://kroki.io"),
     "ai": {
         "active_provider": "ollama",
         "ollama": {
@@ -241,6 +244,7 @@ class KnowledgeBaseStore:
         self.config_path = self.meta_dir / "config.json"
         self.secrets_path = self.meta_dir / "secrets.json"
         self.activity_path = self.meta_dir / "activity.json"
+        self.fts_db_path = self.meta_dir / "index.db"
         self.projects_dir = self.root / "projects"
 
     def ensure_initialized(self) -> None:
@@ -311,6 +315,7 @@ class KnowledgeBaseStore:
         status: Dict[str, Any] = {
             "active_provider": cfg["ai"].get("active_provider", "ollama"),
             "dkl_available": bool(_find_dkl_binary()),
+            "kroki_url": cfg.get("kroki_url", "https://kroki.io"),
             "providers": {},
         }
         for name, settings in cfg["ai"].items():
@@ -623,7 +628,10 @@ class KnowledgeBaseStore:
             action=event_action,
             details=data.get("source_detail") or f"Created in {proj_meta['name']}/{folder or 'root'}",
         )
-        return self.get_article(article_id)  # type: ignore[return-value]
+        created = self.get_article(article_id)
+        if created:
+            self._upsert_fts_article(created)
+        return created  # type: ignore[return-value]
 
     def update_article(self, article_id: str, patch: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         existing = self.get_article(article_id)
@@ -718,7 +726,10 @@ class KnowledgeBaseStore:
                 details=f"{existing['folder'] or 'root'} -> {new_folder or 'root'}",
             )
 
-        return self.get_article(article_id)
+        updated = self.get_article(article_id)
+        if updated:
+            self._upsert_fts_article(updated)
+        return updated
 
     def verify_article(
         self,
@@ -745,8 +756,151 @@ class KnowledgeBaseStore:
         )
         return self.get_article(article_id) if updated else None
 
-    def build_knowledge_graph(self, project_slug: Optional[str] = None) -> Dict[str, Any]:
-        """Build a node-link graph of projects, articles, tags, and [[ID]] references."""
+    def build_code_graph(self, workspace_dir: Optional[str | Path] = None) -> Dict[str, Any]:
+        """Load Graphify graph.json if present, else parse workspace AST/symbols into a deterministic code graph."""
+        ws = Path(workspace_dir).expanduser().resolve() if workspace_dir else self.root.parent
+        if not ws.is_dir():
+            ws = self.root
+
+        for candidate in (
+            ws / "graphify-out" / "graph.json",
+            ws / ".graphify" / "graph.json",
+            ws / "graph.json",
+            self.meta_dir / "graphify.json",
+        ):
+            if candidate.is_file():
+                try:
+                    raw = json.loads(candidate.read_text(encoding="utf-8"))
+                    g_nodes = raw.get("nodes") or []
+                    g_edges = raw.get("links") or raw.get("edges") or []
+                    if isinstance(g_nodes, list) and g_nodes:
+                        nodes = []
+                        for n in g_nodes[:120]:
+                            nid = str(n.get("id") or n.get("name") or "")
+                            if not nid:
+                                continue
+                            nodes.append(
+                                {
+                                    "id": f"code:{nid}",
+                                    "raw_id": nid,
+                                    "type": "code",
+                                    "kind": str(n.get("type") or n.get("kind") or "module"),
+                                    "label": str(n.get("label") or n.get("name") or nid),
+                                    "file": str(n.get("file") or n.get("path") or ""),
+                                    "degree": int(n.get("degree", 0) or 0),
+                                }
+                            )
+                        valid_ids = {n["raw_id"] for n in nodes}
+                        edges = []
+                        for e in g_edges[:300]:
+                            s = str(e.get("source") or "")
+                            t = str(e.get("target") or "")
+                            if s in valid_ids and t in valid_ids:
+                                edges.append({"source": f"code:{s}", "target": f"code:{t}", "type": str(e.get("relation") or e.get("type") or "calls")})
+                        return {"source": f"graphify:{candidate.name}", "workspace": str(ws), "nodes": nodes, "edges": edges}
+                except (json.JSONDecodeError, OSError):
+                    pass
+
+        skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".devkb", "kb"}
+        nodes: List[Dict[str, Any]] = []
+        edges: List[Dict[str, Any]] = []
+        symbols_by_file: Dict[str, List[str]] = {}
+        imports_by_file: Dict[str, List[str]] = {}
+
+        for cur, dirs, files in os.walk(ws):
+            dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not d.startswith("."))
+            for fname in sorted(files):
+                fpath = Path(cur) / fname
+                ext = fpath.suffix.lower()
+                if ext not in (".py", ".js", ".ts", ".tsx", ".go"):
+                    continue
+                rel = str(fpath.relative_to(ws)).replace("\\", "/")
+                if len(nodes) >= 60:
+                    break
+                try:
+                    src = fpath.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                syms: List[str] = []
+                imps: List[str] = []
+                if ext == ".py":
+                    try:
+                        tree = ast.parse(src)
+                        for node in ast.walk(tree):
+                            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                                if not node.name.startswith("_"):
+                                    syms.append(node.name)
+                            elif isinstance(node, ast.ImportFrom) and node.module:
+                                imps.append(node.module.replace(".", "/"))
+                            elif isinstance(node, ast.Import):
+                                for alias in node.names:
+                                    imps.append(alias.name.replace(".", "/"))
+                    except SyntaxError:
+                        pass
+                else:
+                    syms = re.findall(r"(?:export\s+)?(?:async\s+)?(?:function|class|type|interface)\s+([A-Za-z0-9_]+)", src)[:15]
+                    imps = re.findall(r"(?:import\s+.*from\s+['\"]([^'\"]+)['\"]|require\(['\"]([^'\"]+)['\"]\))", src)
+                    imps = [a or b for a, b in imps if (a or b)]
+
+                symbols_by_file[rel] = sorted(set(syms))[:20]
+                imports_by_file[rel] = imps
+                nodes.append(
+                    {
+                        "id": f"code:{rel}",
+                        "raw_id": rel,
+                        "type": "code",
+                        "kind": "module",
+                        "label": rel,
+                        "file": rel,
+                        "symbols": symbols_by_file[rel],
+                    }
+                )
+
+        file_set = set(symbols_by_file.keys())
+        for src_file, imps in imports_by_file.items():
+            for imp in imps:
+                clean_imp = imp.lstrip("./")
+                for candidate in file_set:
+                    cand_stem = candidate.rsplit(".", 1)[0]
+                    if cand_stem == clean_imp or cand_stem.endswith("/" + clean_imp) or candidate.endswith("/" + clean_imp + ".py"):
+                        if src_file != candidate:
+                            edges.append({"source": f"code:{src_file}", "target": f"code:{candidate}", "type": "imports"})
+                            break
+
+        return {"source": "ast-scanner", "workspace": str(ws), "nodes": nodes, "edges": edges}
+
+    def query_code_graph(self, query: str, workspace_dir: Optional[str | Path] = None) -> Dict[str, Any]:
+        """Search code nodes/symbols + linked KB articles and return 1-hop blast radius."""
+        q = query.strip().lower()
+        graph = self.build_knowledge_graph(project_slug=None, include_code=True, workspace_dir=workspace_dir)
+        matched_nodes = [
+            n for n in graph["nodes"]
+            if q in n["id"].lower()
+            or q in n.get("label", "").lower()
+            or any(q in s.lower() for s in n.get("symbols", []))
+        ]
+        matched_ids = {n["id"] for n in matched_nodes}
+        neighbor_edges = [e for e in graph["edges"] if e["source"] in matched_ids or e["target"] in matched_ids]
+        neighbor_ids = set(matched_ids)
+        for e in neighbor_edges:
+            neighbor_ids.add(e["source"])
+            neighbor_ids.add(e["target"])
+        neighbors = [n for n in graph["nodes"] if n["id"] in neighbor_ids]
+        return {
+            "query": query,
+            "code_source": graph.get("code_source", ""),
+            "matches": matched_nodes[:20],
+            "blast_radius_nodes": neighbors[:40],
+            "edges": neighbor_edges[:60],
+        }
+
+    def build_knowledge_graph(
+        self,
+        project_slug: Optional[str] = None,
+        include_code: bool = False,
+        workspace_dir: Optional[str | Path] = None,
+    ) -> Dict[str, Any]:
+        """Build a node-link graph of articles, tags, [[ID]] references, and optional code modules."""
         articles = self.list_articles(project_slug=project_slug, include_body=True)
         nodes: List[Dict[str, Any]] = []
         edges: List[Dict[str, Any]] = []
@@ -780,7 +934,26 @@ class KnowledgeBaseStore:
                 if target in article_ids and target != aid:
                     edges.append({"source": aid, "target": target, "type": "wiki"})
 
-        return {"nodes": nodes, "edges": edges}
+        code_source = ""
+        if include_code:
+            cg = self.build_code_graph(workspace_dir=workspace_dir)
+            code_source = cg.get("source", "")
+            for cn in cg.get("nodes", []):
+                if cn["id"] not in seen_nodes:
+                    nodes.append(cn)
+                    seen_nodes.add(cn["id"])
+            edges.extend(cg.get("edges", []))
+
+            for art in articles:
+                body_l = art.get("body", "").lower()
+                for cn in cg.get("nodes", []):
+                    raw_id = cn.get("raw_id", "")
+                    base_name = Path(raw_id).name.lower() if raw_id else ""
+                    syms = cn.get("symbols", [])
+                    if (raw_id and raw_id.lower() in body_l) or (base_name and f"`{base_name}`" in body_l) or any(f"`{s.lower()}" in body_l for s in syms[:10]):
+                        edges.append({"source": art["id"], "target": cn["id"], "type": "documents"})
+
+        return {"nodes": nodes, "edges": edges, "code_source": code_source}
 
     def delete_article(self, article_id: str) -> bool:
         existing = self.get_article(article_id)
@@ -792,6 +965,7 @@ class KnowledgeBaseStore:
         att_dir = self.projects_dir / existing["project_slug"] / "attachments" / article_id
         if att_dir.exists():
             shutil.rmtree(att_dir, ignore_errors=True)
+        self._delete_fts_article(article_id)
         return True
 
     def build_tree(self, project_slug: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -991,6 +1165,58 @@ class KnowledgeBaseStore:
     # ------------------------------------------------------------------
     # Search & Export
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # SQLite FTS5 Search Index & Search
+    # ------------------------------------------------------------------
+    def _connect_fts(self) -> Optional[sqlite3.Connection]:
+        try:
+            self.meta_dir.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(self.fts_db_path))
+            conn.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5("
+                "id UNINDEXED, project_slug UNINDEXED, title, folder, tags, body, "
+                "tokenize='porter unicode61')"
+            )
+            return conn
+        except sqlite3.Error:
+            return None
+
+    def reindex_fts(self) -> Dict[str, Any]:
+        """Rebuild the SQLite FTS5 full-text search index from Markdown files."""
+        conn = self._connect_fts()
+        if conn is None:
+            return {"enabled": False, "count": 0}
+        articles = self.list_articles(include_body=True)
+        with conn:
+            conn.execute("DELETE FROM articles_fts")
+            for a in articles:
+                conn.execute(
+                    "INSERT INTO articles_fts (id, project_slug, title, folder, tags, body) VALUES (?, ?, ?, ?, ?, ?)",
+                    (a["id"], a["project_slug"], a["title"], a["folder"], " ".join(a["tags"]), a["body"]),
+                )
+        conn.close()
+        return {"enabled": True, "count": len(articles)}
+
+    def _upsert_fts_article(self, art: Dict[str, Any]) -> None:
+        conn = self._connect_fts()
+        if conn is None:
+            return
+        with conn:
+            conn.execute("DELETE FROM articles_fts WHERE id = ?", (art["id"],))
+            conn.execute(
+                "INSERT INTO articles_fts (id, project_slug, title, folder, tags, body) VALUES (?, ?, ?, ?, ?, ?)",
+                (art["id"], art["project_slug"], art["title"], art["folder"], " ".join(art.get("tags", [])), art.get("body", "")),
+            )
+        conn.close()
+
+    def _delete_fts_article(self, article_id: str) -> None:
+        conn = self._connect_fts()
+        if conn is None:
+            return
+        with conn:
+            conn.execute("DELETE FROM articles_fts WHERE id = ?", (article_id,))
+        conn.close()
+
     def search(self, query: str, project_slug: Optional[str] = None, limit: int = 20) -> List[Dict[str, Any]]:
         q = query.strip().lower()
         articles = self.list_articles(project_slug=project_slug, include_body=True)
@@ -1010,6 +1236,32 @@ class KnowledgeBaseStore:
                 for a in articles[:limit]
             ]
 
+        # Build/query SQLite FTS5 BM25 boost when available
+        fts_boost: Dict[str, float] = {}
+        if not self.fts_db_path.exists():
+            self.reindex_fts()
+        conn = self._connect_fts()
+        if conn is not None:
+            try:
+                tokens = [re.sub(r"[^a-zA-Z0-9_]", "", t) for t in re.split(r"\s+", q)]
+                fts_terms = [f'"{t}"*' for t in tokens if len(t) >= 2]
+                if fts_terms:
+                    fts_q = " OR ".join(fts_terms)
+                    sql = "SELECT id, bm25(articles_fts, 3.0, 1.5, 2.0, 1.0) AS rank FROM articles_fts WHERE articles_fts MATCH ?"
+                    params: List[Any] = [fts_q]
+                    if project_slug:
+                        sql += " AND project_slug = ?"
+                        params.append(project_slug)
+                    sql += " ORDER BY rank LIMIT ?"
+                    params.append(limit * 2)
+                    for row_id, rank in conn.execute(sql, params):
+                        # SQLite bm25 returns negative values (more negative = better match)
+                        fts_boost[str(row_id)] = max(0.5, min(6.0, abs(float(rank))))
+            except sqlite3.Error:
+                pass
+            finally:
+                conn.close()
+
         terms = [t for t in re.split(r"\s+", q) if t]
         results = []
         for art in articles:
@@ -1019,7 +1271,7 @@ class KnowledgeBaseStore:
             folder_l = art["folder"].lower()
             body_l = art["body"].lower()
 
-            score = 0.0
+            score = fts_boost.get(art["id"], 0.0)
             if q in id_l:
                 score += 12.0
             if q in title_l:
@@ -1456,3 +1708,25 @@ class KnowledgeBaseStore:
         if res.returncode != 0:
             raise RuntimeError(f"git push failed: {(res.stderr or res.stdout).strip()}")
         return {"pushed": True, "remote": remote, "branch": target_branch, "output": (res.stdout or res.stderr).strip()}
+
+    def install_git_hook(self, strict: bool = False) -> Dict[str, Any]:
+        """Install a lightweight pre-commit Git hook that runs `dev-kb check-drift`."""
+        st = self.git_status()
+        if not st.get("is_git") or not st.get("repo_root"):
+            raise RuntimeError("Directory is not inside a Git repository.")
+        repo_root = Path(st["repo_root"])
+        hooks_dir = repo_root / ".git" / "hooks"
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        hook_path = hooks_dir / "pre-commit"
+        cli_cmd = "./dev-kb" if (repo_root / "dev-kb").is_file() else "dev-kb"
+        exit_stmt = "exit $?" if strict else "true"
+        script = (
+            "#!/usr/bin/env bash\n"
+            "# DevKB pre-commit documentation drift check\n"
+            f'if command -v {cli_cmd} >/dev/null 2>&1 || [ -x "{cli_cmd}" ]; then\n'
+            f'  {cli_cmd} --kb "{self.root}" check-drift || {exit_stmt}\n'
+            "fi\n"
+        )
+        hook_path.write_text(script, encoding="utf-8")
+        os.chmod(hook_path, 0o755)
+        return {"installed": True, "hook_path": str(hook_path), "strict": strict}

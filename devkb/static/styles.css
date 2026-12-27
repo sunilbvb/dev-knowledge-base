@@ -1518,6 +1518,7 @@ body.theme-light .markdown-body code.inline-code {
 
 .modal-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   border-bottom: 1px solid var(--border-subtle);
   padding-bottom: 10px;
@@ -1564,9 +1565,63 @@ body.theme-light .markdown-body code.inline-code {
   border: 1px solid var(--border-subtle);
   background: var(--bg-code);
   border-radius: 10px;
-  padding: 12px;
-  overflow: auto;
-  min-height: 420px;
+  padding: 0;
+  overflow: hidden;
+  min-height: 440px;
+  position: relative;
+}
+
+.graph-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+
+.graph-legend-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 4px;
+}
+
+.graph-node {
+  cursor: grab;
+  transition: opacity 0.15s ease;
+}
+.graph-node:active { cursor: grabbing; }
+.graph-node.dimmed { opacity: 0.18; }
+.graph-edge.dimmed { opacity: 0.1; }
+
+.mindmap-panel {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 12px 0 18px;
+  overflow-x: auto;
+}
+
+.mindmap-node { cursor: pointer; }
+.mindmap-node:hover rect { stroke: var(--accent) !important; stroke-width: 2; }
+
+.kroki-diagram svg {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  background: #fff;
+  padding: 6px;
 }
 
 .drift-row {

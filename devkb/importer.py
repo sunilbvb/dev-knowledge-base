@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import subprocess
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -399,3 +402,284 @@ def import_url_to_kb(
             "source_detail": f"Imported from {url}",
         }
     )
+
+
+def import_graphify_to_kb(
+    store: KnowledgeBaseStore,
+    target_path: str | Path,
+    project_name: str = "Architecture",
+    folder: str = "Codebase Graph",
+    use_ai: bool = False,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Import a Graphify output directory/graph.json or run AST code-graph analysis to create KB architecture docs."""
+    p = Path(target_path).expanduser().resolve()
+    ws = p.parent if p.is_file() else p
+    if not ws.exists():
+        raise FileNotFoundError(f"Path does not exist: {p}")
+
+    # Copy explicit graph.json into .devkb/graphify.json if provided so Knowledge Graph uses it
+    if p.is_file() and p.suffix.lower() == ".json":
+        store.meta_dir.mkdir(parents=True, exist_ok=True)
+        (store.meta_dir / "graphify.json").write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+
+    cg = store.build_code_graph(workspace_dir=ws)
+    nodes = cg.get("nodes", [])
+    edges = cg.get("edges", [])
+
+    # Check if Graphify GRAPH_REPORT.md exists nearby
+    report_md = ""
+    for cand in (ws / "graphify-out" / "GRAPH_REPORT.md", ws / ".graphify" / "GRAPH_REPORT.md", ws / "GRAPH_REPORT.md"):
+        if cand.is_file():
+            report_md = cand.read_text(encoding="utf-8", errors="replace")
+            break
+
+    # Compute node degrees to identify "God Nodes" / core modules
+    degree: Dict[str, int] = {}
+    for e in edges:
+        degree[e["source"]] = degree.get(e["source"], 0) + 1
+        degree[e["target"]] = degree.get(e["target"], 0) + 1
+
+    ranked = sorted(nodes, key=lambda n: degree.get(n["id"], n.get("degree", 0)), reverse=True)
+    lines = [
+        f"> [!NOTE]\n> Codebase knowledge graph generated from `{cg['source']}` ({len(nodes)} modules/symbols, {len(edges)} relationships).\n",
+        "## Core Modules & High-Impact Nodes\n",
+        "| Module / Node | Kind | Connections | Key Symbols |",
+        "| --- | --- | --- | --- |",
+    ]
+    for n in ranked[:20]:
+        syms = ", ".join(f"`{s}`" for s in (n.get("symbols") or [])[:5]) or "—"
+        deg = degree.get(n["id"], n.get("degree", 0))
+        lines.append(f"| `{n.get('label')}` | {n.get('kind', 'module')} | {deg} | {syms} |")
+
+    if edges:
+        lines.append("\n## Dependency Topology\n\n```mermaid\nflowchart LR")
+        for e in edges[:12]:
+            s_lbl = e["source"].replace("code:", "").split("/")[-1].replace(".", "_")
+            t_lbl = e["target"].replace("code:", "").split("/")[-1].replace(".", "_")
+            lines.append(f"  {s_lbl} --> {t_lbl}")
+        lines.append("```\n")
+
+    if report_md:
+        lines.append("\n## Graphify Structural Report\n\n" + report_md[:10000])
+
+    body = "\n".join(lines).strip() + "\n"
+    if use_ai:
+        gen = generate_kb_entry(
+            store=store,
+            description=f"Synthesize a clear Architecture Overview KB article for `{ws.name}` from this codebase dependency graph.",
+            source_markdown=body,
+            source_name=cg["source"],
+            template="adr",
+            folder=folder,
+            provider=provider,
+            model=model,
+        )
+        art = store.create_article(
+            {
+                "title": gen["title"],
+                "project": project_name,
+                "folder": gen["folder"] or folder,
+                "tags": sorted(set([*gen["tags"], "architecture", "code-graph"])),
+                "callout": gen.get("callout"),
+                "body": gen["body"],
+                "source": f"graphify-ai:{cg['source']}",
+            }
+        )
+    else:
+        art = store.create_article(
+            {
+                "title": f"{ws.name} — Codebase Architecture Graph",
+                "project": project_name,
+                "folder": folder,
+                "tags": ["architecture", "code-graph", "graphify"],
+                "body": body,
+                "source": f"graphify:{cg['source']}",
+                "source_detail": f"Generated from {cg['source']}",
+            }
+        )
+    return {"article": art, "nodes": len(nodes), "edges": len(edges), "source": cg["source"]}
+
+
+def generate_repo_onboarding_pack(
+    store: KnowledgeBaseStore,
+    repo_dir: str | Path,
+    project_name: str = "",
+    folder: str = "Onboarding",
+    use_ai: bool = True,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Pack a repository (Repomix/Gitingest style) and generate a comprehensive Developer Onboarding KB entry."""
+    root = Path(repo_dir).expanduser().resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(f"Repository directory does not exist: {root}")
+
+    proj = project_name.strip() or root.name.replace("-", " ").title()
+    files = scan_directory(root, include_code=True, max_files=60)
+    priority_names = ("readme.md", "pyproject.toml", "package.json", "cargo.toml", "go.mod", "makefile", "dockerfile")
+
+    def _prio(item: Dict[str, Any]) -> tuple[int, int]:
+        low = item["name"].lower()
+        return (0 if low in priority_names else (1 if item["extension"] in DOC_EXTENSIONS else 2), item["size"])
+
+    ranked = sorted(files, key=_prio)
+    packed_parts: List[str] = [f"# Repository Pack: {root.name}\n\n## File Tree ({len(files)} files)"]
+    packed_parts.extend(f"- `{f['rel_path']}` ({f['size']} B)" for f in files[:40])
+    budget = 16000
+    for item in ranked:
+        if budget <= 0:
+            break
+        try:
+            content = Path(item["path"]).read_text(encoding="utf-8", errors="replace")[:3500]
+        except OSError:
+            continue
+        packed_parts.append(f"\n### File: `{item['rel_path']}`\n```\n{content}\n```")
+        budget -= len(content)
+
+    packed_text = "\n".join(packed_parts)
+    if use_ai:
+        gen = generate_kb_entry(
+            store=store,
+            description=f"Create a complete Developer Onboarding Guide for `{root.name}` covering purpose, architecture, local setup, key commands, and testing.",
+            source_markdown=packed_text,
+            source_name=root.name,
+            template="onboarding",
+            folder=folder,
+            provider=provider,
+            model=model,
+        )
+        art = store.create_article(
+            {
+                "title": gen["title"],
+                "project": proj,
+                "folder": gen["folder"] or folder,
+                "tags": sorted(set([*gen["tags"], "onboarding", "repo-pack"])),
+                "callout": gen.get("callout"),
+                "body": gen["body"],
+                "source": f"repo-pack:{gen['provider_used']}:{gen['model_used']}",
+            }
+        )
+    else:
+        art = store.create_article(
+            {
+                "title": f"{proj} — Repository Pack & Onboarding",
+                "project": proj,
+                "folder": folder,
+                "tags": ["onboarding", "repo-pack"],
+                "body": packed_text,
+                "source": f"repo-pack:{root.name}",
+            }
+        )
+    return {"article": art, "files_packed": len(files)}
+
+
+def import_rich_document(
+    store: KnowledgeBaseStore,
+    filename: str,
+    file_bytes: Optional[bytes] = None,
+    file_path: Optional[str | Path] = None,
+    project_name: str = "Imported Docs",
+    folder: str = "Documents",
+    use_ai: bool = False,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Convert Jupyter notebooks (.ipynb) natively or .pdf/.docx/.pptx/.xlsx via MarkItDown into a KB article."""
+    if file_bytes is None:
+        if not file_path:
+            raise ValueError("Provide file_bytes or file_path")
+        p = Path(file_path).expanduser().resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"File not found: {p}")
+        file_bytes = p.read_bytes()
+        filename = filename or p.name
+
+    ext = Path(filename).suffix.lower()
+    stem_title = Path(filename).stem.replace("-", " ").replace("_", " ").title()
+    extracted_md = ""
+    converter = "native"
+
+    if ext == ".ipynb":
+        nb = json.loads(file_bytes.decode("utf-8", errors="replace"))
+        cells = nb.get("cells") or []
+        parts: List[str] = []
+        lang = ((nb.get("metadata") or {}).get("kernelspec") or {}).get("language") or "python"
+        for cell in cells:
+            ctype = cell.get("cell_type")
+            src = "".join(cell.get("source") or [])
+            if not src.strip():
+                continue
+            if ctype == "markdown":
+                parts.append(src.strip())
+            elif ctype == "code":
+                parts.append(f"```{lang}\n{src.rstrip()}\n```")
+        extracted_md = "\n\n".join(parts)
+        converter = "ipynb-native"
+    elif ext in (".md", ".mdx", ".txt", ".rst", ".json", ".yaml", ".yml", ".csv", ".py", ".ts", ".js"):
+        extracted_md = file_bytes.decode("utf-8", errors="replace")
+        if ext in (".json", ".yaml", ".yml", ".csv", ".py", ".ts", ".js"):
+            extracted_md = f"```{ext.lstrip('.')}\n{extracted_md}\n```"
+    else:
+        # Delegate binary docs (.pdf, .docx, .pptx, .xlsx) to MarkItDown if installed
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+            tmp.write(file_bytes)
+            tmp_path = tmp.name
+        try:
+            proc = subprocess.run(["markitdown", tmp_path], capture_output=True, text=True, timeout=30, check=False)
+            if proc.returncode == 0 and proc.stdout.strip():
+                extracted_md = proc.stdout.strip()
+                converter = "markitdown"
+            else:
+                # Try python -m markitdown
+                proc2 = subprocess.run(["python3", "-m", "markitdown", tmp_path], capture_output=True, text=True, timeout=30, check=False)
+                if proc2.returncode == 0 and proc2.stdout.strip():
+                    extracted_md = proc2.stdout.strip()
+                    converter = "markitdown"
+                else:
+                    raise ValueError(
+                        f"Converting `{ext}` requires `markitdown` (`pip install markitdown`). "
+                        "Notebooks (.ipynb), Markdown, CSV, JSON, and code files convert natively with zero dependencies."
+                    )
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+    if use_ai:
+        gen = generate_kb_entry(
+            store=store,
+            description=f"Convert `{filename}` into a clean developer Knowledge Base article.",
+            source_markdown=extracted_md,
+            source_name=filename,
+            template="how-to",
+            folder=folder,
+            provider=provider,
+            model=model,
+        )
+        art = store.create_article(
+            {
+                "title": gen["title"],
+                "project": project_name,
+                "folder": gen["folder"] or folder,
+                "tags": sorted(set([*gen["tags"], ext.lstrip("."), "imported"])),
+                "callout": gen.get("callout"),
+                "body": gen["body"],
+                "source": f"doc-{converter}:{filename}",
+            }
+        )
+    else:
+        art = store.create_article(
+            {
+                "title": stem_title,
+                "project": project_name,
+                "folder": folder,
+                "tags": [ext.lstrip(".") or "doc", "imported"],
+                "body": extracted_md or f"Imported `{filename}`.",
+                "source": f"doc-{converter}:{filename}",
+                "source_detail": f"Converted {filename} via {converter}",
+            }
+        )
+    return {"article": art, "converter": converter}

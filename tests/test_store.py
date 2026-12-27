@@ -1,5 +1,8 @@
 """Tests for KnowledgeBaseStore: CRUD, tree hierarchy, attachments, diffs, search, and export."""
 
+import json
+import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -172,6 +175,88 @@ class TestKnowledgeBaseStore(unittest.TestCase):
         status = self.store.get_provider_status()
         self.assertEqual(status["providers"]["openai"]["key_source"], "dkl")
         self.assertEqual(_resolve_locker_uri("invalid-uri"), "")
+
+    def test_sqlite_fts5_search_reindexing_and_cleanup(self) -> None:
+        a1 = self.store.create_article(
+            {
+                "id": "ENG-A-501",
+                "title": "PostgreSQL Connection Pooling",
+                "project": "Engineering",
+                "tags": ["postgres", "pgbouncer"],
+                "body": "Use PgBouncer transaction pooling for high-throughput microservices.",
+            }
+        )
+        self.assertTrue(self.store.fts_db_path.is_file())
+        hits = self.store.search("PgBouncer")
+        self.assertEqual(hits[0]["id"], a1["id"])
+
+        self.store.update_article(a1["id"], {"body": "Use Odyssey connection pooler for PostgreSQL.", "tags": ["postgres", "odyssey"]})
+        self.assertEqual(self.store.search("PgBouncer"), [])
+        self.assertEqual(self.store.search("Odyssey")[0]["id"], a1["id"])
+
+        self.store.delete_article(a1["id"])
+        self.assertEqual(self.store.search("Odyssey"), [])
+
+    def test_code_graph_ast_and_graphify_json(self) -> None:
+        ws = Path(self.tmp.name) / "workspace"
+        (ws / "pkg").mkdir(parents=True)
+        (ws / "pkg" / "auth.py").write_text(
+            "def verify_token(tok):\n    return tok == 'ok'\n",
+            encoding="utf-8",
+        )
+        (ws / "pkg" / "api.py").write_text(
+            "from pkg import auth\n\ndef handle_req():\n    return auth.verify_token('ok')\n",
+            encoding="utf-8",
+        )
+        self.store.create_article(
+            {
+                "id": "ENG-A-601",
+                "title": "Auth Token Verification",
+                "project": "Engineering",
+                "body": "Implemented inside `pkg/auth.py` via `verify_token()`.",
+            }
+        )
+        cg = self.store.build_code_graph(ws)
+        self.assertEqual(cg["source"], "ast-scanner")
+        self.assertTrue(any(n["id"] == "code:pkg/auth.py" for n in cg["nodes"]))
+        auth_node = next(n for n in cg["nodes"] if n["id"] == "code:pkg/auth.py")
+        self.assertIn("verify_token", auth_node["symbols"])
+
+        q = self.store.query_code_graph("verify_token", workspace_dir=ws)
+        self.assertGreaterEqual(len(q["matches"]), 1)
+
+        kg = self.store.build_knowledge_graph(include_code=True, workspace_dir=ws)
+        self.assertTrue(any(n["type"] == "code" for n in kg["nodes"]))
+        self.assertTrue(any(e["type"] == "documents" and e["source"] == "ENG-A-601" for e in kg["edges"]))
+
+        # Graphify JSON override
+        gf_dir = ws / "graphify-out"
+        gf_dir.mkdir()
+        (gf_dir / "graph.json").write_text(
+            json.dumps(
+                {
+                    "nodes": [
+                        {"id": "mod:gateway", "label": "gateway.go", "type": "module", "file": "gateway.go"},
+                        {"id": "sym:ServeHTTP", "label": "ServeHTTP()", "type": "function", "file": "gateway.go"},
+                    ],
+                    "links": [{"source": "mod:gateway", "target": "sym:ServeHTTP", "relation": "contains"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        cg_gf = self.store.build_code_graph(ws)
+        self.assertTrue(cg_gf["source"].startswith("graphify:"))
+        self.assertEqual(len(cg_gf["nodes"]), 2)
+
+    def test_install_git_hook(self) -> None:
+        subprocess.run(["git", "-C", str(self.store.root), "init"], check=True, capture_output=True)
+        res = self.store.install_git_hook(strict=True)
+        self.assertTrue(res["installed"])
+        hook_file = Path(res["hook_path"])
+        self.assertTrue(hook_file.is_file())
+        content = hook_file.read_text(encoding="utf-8")
+        self.assertIn("check-drift", content)
+        self.assertIn("exit $?", content)
 
 
 if __name__ == "__main__":

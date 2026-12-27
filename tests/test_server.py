@@ -7,6 +7,7 @@ import threading
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 from devkb.cli import main as cli_main
 from devkb.server import create_server
@@ -159,6 +160,41 @@ class TestServerAndCLI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(oapi_raw)["count"], 1)
 
+        # 9. Graph include_code, Graphify import, Repo Pack, Rich .ipynb, Kroki mock, Providers kroki_url
+        status, _, cg_raw = self._req("/api/graph?include_code=1")
+        self.assertEqual(status, 200)
+        self.assertIn("code_source", json.loads(cg_raw))
+
+        ws = Path(self.tmp.name) / "ws-api"
+        ws.mkdir()
+        (ws / "main.py").write_text("def run_server():\n    return True\n", encoding="utf-8")
+
+        status, _, gf_raw = self._req("/api/import/graphify", method="POST", payload={"path": str(ws), "use_ai": False})
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(json.loads(gf_raw)["nodes"], 1)
+
+        status, _, pack_raw = self._req("/api/import/repo-pack", method="POST", payload={"directory": str(ws), "use_ai": False})
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(json.loads(pack_raw)["files_packed"], 1)
+
+        nb_bytes = json.dumps({"cells": [{"cell_type": "markdown", "source": ["# Notebook\nHello"]}]}).encode("utf-8")
+        status, _, rich_raw = self._req(
+            "/api/import/rich",
+            method="POST",
+            payload={"filename": "demo.ipynb", "content_base64": base64.b64encode(nb_bytes).decode("ascii"), "use_ai": False},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(rich_raw)["converter"], "ipynb-native")
+
+        with patch("devkb.server.render_kroki_diagram", return_value={"svg": "<svg>ok</svg>", "cached": False, "diagram_type": "d2"}):
+            status, _, kroki_raw = self._req("/api/diagrams/kroki", method="POST", payload={"diagram_type": "d2", "source": "a -> b"})
+            self.assertEqual(status, 200)
+            self.assertIn("<svg>ok</svg>", json.loads(kroki_raw)["svg"])
+
+        status, _, prov_raw = self._req("/api/providers", method="POST", payload={"kroki_url": "https://kroki.example.com"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(prov_raw)["kroki_url"], "https://kroki.example.com")
+
         site_out = Path(self.tmp.name) / "api-site"
         status, _, site_raw = self._req("/api/build-site", method="POST", payload={"out_dir": str(site_out)})
         self.assertEqual(status, 200)
@@ -210,6 +246,16 @@ class TestServerAndCLI(unittest.TestCase):
         self.assertEqual(rc, 0)
         rc = cli_main(["--kb", str(cli_kb), "search", "gRPC"])
         self.assertEqual(rc, 0)
+
+        ws = Path(self.tmp.name) / "cli-ws"
+        ws.mkdir()
+        (ws / "app.py").write_text("def cli_ok():\n    pass\n", encoding="utf-8")
+        nb_file = ws / "notes.ipynb"
+        nb_file.write_text(json.dumps({"cells": [{"cell_type": "markdown", "source": ["# CLI NB"]}]}), encoding="utf-8")
+
+        self.assertEqual(cli_main(["--kb", str(cli_kb), "from-graphify", str(ws)]), 0)
+        self.assertEqual(cli_main(["--kb", str(cli_kb), "pack", str(ws), "--no-ai"]), 0)
+        self.assertEqual(cli_main(["--kb", str(cli_kb), "import-doc", str(nb_file)]), 0)
 
 
 if __name__ == "__main__":

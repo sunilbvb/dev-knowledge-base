@@ -121,6 +121,18 @@ TOOLS: List[Dict[str, Any]] = [
             "required": ["log_text"],
         },
     },
+    {
+        "name": "query_code_graph",
+        "description": "Query the Graphify/AST codebase knowledge graph and linked KB articles for blast-radius & dependencies.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Symbol, file path, or module name"},
+                "workspace": {"type": "string", "description": "Optional workspace path"},
+            },
+            "required": ["query"],
+        },
+    },
 ]
 
 
@@ -217,6 +229,9 @@ def handle_mcp_request(store: KnowledgeBaseStore, req: Dict[str, Any], readonly:
                         provider=args.get("provider"),
                     )
                     res = _tool_result(json.dumps(cap, indent=2))
+            elif name == "query_code_graph":
+                cg = store.query_code_graph(args["query"], workspace_dir=args.get("workspace"))
+                res = _tool_result(json.dumps(cg, indent=2))
             else:
                 res = _tool_result(f"Unknown tool: {name}", is_error=True)
         except Exception as exc:
