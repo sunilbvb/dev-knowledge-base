@@ -4,7 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from devkb.store import KnowledgeBaseStore
+from unittest.mock import patch
+
+from devkb.store import KnowledgeBaseStore, _resolve_locker_uri
 
 
 class TestKnowledgeBaseStore(unittest.TestCase):
@@ -123,6 +125,53 @@ class TestKnowledgeBaseStore(unittest.TestCase):
         self.assertTrue((site_dir / "search-index.json").is_file())
         self.assertTrue((site_dir / "articles" / "BE-A-101.html").is_file())
         self.assertTrue((site_dir / "attachments" / "BE-A-101" / "index.txt").is_file())
+
+    def test_verify_article_graph_rich_static_site_and_locker(self) -> None:
+        a1 = self.store.create_article(
+            {
+                "id": "BE-A-101",
+                "title": "API Auth Rules",
+                "project": "Backend",
+                "tags": ["auth", "security"],
+                "body": "| Key | Value |\n| --- | --- |\n| Token | JWT |\n\n> [!TIP]\n> Rotate every 30d.\n\n- [x] Enforce TLS\n",
+            }
+        )
+        self.assertEqual(a1["verification_status"], "unverified")
+        verified = self.store.verify_article("BE-A-101", author="Reviewer", review_days=30)
+        assert verified is not None
+        self.assertEqual(verified["verification_status"], "fresh")
+        self.assertEqual(verified["review_days"], 30)
+
+        self.store.create_article(
+            {
+                "id": "BE-A-102",
+                "title": "Gateway Setup",
+                "project": "Backend",
+                "tags": ["auth"],
+                "body": "Follow [[BE-A-101]] before deploying.",
+            }
+        )
+        graph = self.store.build_knowledge_graph()
+        node_ids = {n["id"] for n in graph["nodes"]}
+        self.assertIn("BE-A-101", node_ids)
+        self.assertIn("tag:auth", node_ids)
+        self.assertTrue(any(e["type"] == "wiki" and e["target"] == "BE-A-101" for e in graph["edges"]))
+
+        site_dir = Path(self.tmp.name) / "rich-site"
+        self.store.export_static_site(site_dir)
+        page_html = (site_dir / "articles" / "BE-A-101.html").read_text(encoding="utf-8")
+        self.assertIn("<table>", page_html)
+        self.assertIn('class="callout tip"', page_html)
+        self.assertIn('type="checkbox"', page_html)
+
+        # Locker URI resolution via dkl mock
+        self.store.set_secret("openai", "locker://dev-kb/prod/OPENAI_API_KEY")
+        with patch("devkb.store._resolve_locker_uri", return_value="sk-from-dkl") as m_lock:
+            self.assertEqual(self.store.resolve_api_key("openai"), "sk-from-dkl")
+            m_lock.assert_called_once_with("locker://dev-kb/prod/OPENAI_API_KEY")
+        status = self.store.get_provider_status()
+        self.assertEqual(status["providers"]["openai"]["key_source"], "dkl")
+        self.assertEqual(_resolve_locker_uri("invalid-uri"), "")
 
 
 if __name__ == "__main__":

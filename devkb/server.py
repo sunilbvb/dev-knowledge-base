@@ -19,6 +19,8 @@ from devkb.ai import (
     AIProviderError,
     TEMPLATES,
     ask_knowledge_base,
+    capture_error_log,
+    check_code_drift,
     discover_installed_local_models,
     discover_models,
     generate_from_git,
@@ -30,7 +32,7 @@ from devkb.ai import (
     stream_generate_kb_entry,
     transform_article_with_ai,
 )
-from devkb.importer import import_markdown_files, scan_directory
+from devkb.importer import import_markdown_files, import_openapi_spec, import_url_to_kb, scan_directory
 from devkb.store import KnowledgeBaseStore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -161,6 +163,17 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
             self._send_json(self.store.git_status())
             return
 
+        if path == "/api/graph":
+            proj = query.get("project", [None])[0]
+            self._send_json(self.store.build_knowledge_graph(project_slug=proj))
+            return
+
+        if path == "/api/drift":
+            proj = query.get("project", [None])[0]
+            ws = query.get("workspace", [None])[0]
+            self._send_json(check_code_drift(self.store, workspace_dir=ws, project_slug=proj))
+            return
+
         if path == "/api/projects":
             self._send_json({"projects": self.store.list_projects()})
             return
@@ -249,10 +262,15 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                 "/api/providers/local-load",
                 "/api/ai/transform",
                 "/api/import/run",
+                "/api/import/openapi",
+                "/api/import/url",
+                "/api/build-site",
+                "/api/git/init",
                 "/api/git/commit",
+                "/api/git/push",
                 "/api/search/reindex",
             }
-            if path in mutating_paths or re.fullmatch(r"/api/articles/[^/]+/(comments|attachments)", path):
+            if path in mutating_paths or re.fullmatch(r"/api/articles/[^/]+/(comments|attachments|verify)", path):
                 if self._reject_if_readonly():
                     return
 
@@ -260,9 +278,37 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(reindex_semantic_index(self.store))
                 return
 
+            if path == "/api/git/init":
+                data = self._read_json_body()
+                try:
+                    res = self.store.git_init(remote_url=data.get("remote_url", ""), branch=data.get("branch", "main"))
+                    self._send_json(res)
+                except RuntimeError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
             if path == "/api/git/commit":
                 data = self._read_json_body()
-                res = self.store.git_commit(data.get("message", ""))
+                try:
+                    res = self.store.git_commit(data.get("message", ""))
+                    self._send_json(res)
+                except RuntimeError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/git/push":
+                data = self._read_json_body()
+                try:
+                    res = self.store.git_push(remote=data.get("remote", "origin"), branch=data.get("branch", ""))
+                    self._send_json(res)
+                except RuntimeError as exc:
+                    self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/build-site":
+                data = self._read_json_body()
+                out_dir = (data.get("out_dir") or str(self.store.root.parent / "dist-docs")).strip()
+                res = self.store.export_static_site(out_dir, project_slug=data.get("project_slug"))
                 self._send_json(res)
                 return
 
@@ -284,6 +330,21 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                 data = self._read_json_body()
                 art = self.store.create_article(data)
                 self._send_json({"article": art}, status=HTTPStatus.CREATED)
+                return
+
+            m_ver = re.fullmatch(r"/api/articles/([^/]+)/verify", path)
+            if m_ver:
+                article_id = urllib.parse.unquote(m_ver.group(1))
+                data = self._read_json_body()
+                art = self.store.verify_article(
+                    article_id,
+                    author=data.get("author"),
+                    review_days=data.get("review_days"),
+                )
+                if not art:
+                    self._send_error_json("Article not found", HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json({"article": art})
                 return
 
             m_cmt = re.fullmatch(r"/api/articles/([^/]+)/comments", path)
@@ -590,6 +651,61 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                     selected_paths=data.get("selected_paths"),
                 )
                 self._send_json({"created": created, "count": len(created)})
+                return
+
+            if path == "/api/ai/capture":
+                data = self._read_json_body()
+                if data.get("save") and self._reject_if_readonly():
+                    return
+                res = capture_error_log(
+                    store=self.store,
+                    log_text=data.get("log_text", ""),
+                    command=data.get("command", ""),
+                    project_name=data.get("project") or "Engineering Playbook",
+                    folder=data.get("folder") or "Troubleshooting",
+                    save=bool(data.get("save", False)),
+                    provider=data.get("provider"),
+                    model=data.get("model"),
+                    api_key=data.get("api_key"),
+                )
+                self._send_json(res)
+                return
+
+            if path == "/api/import/openapi":
+                data = self._read_json_body()
+                spec_source = (data.get("spec") or data.get("path") or "").strip()
+                if not spec_source:
+                    self._send_error_json("spec or path is required")
+                    return
+                created = import_openapi_spec(
+                    store=self.store,
+                    spec_source=spec_source,
+                    project_name=data.get("project") or "API Reference",
+                    base_folder=data.get("folder") or "API Reference",
+                    use_ai=bool(data.get("use_ai", False)),
+                    provider=data.get("provider"),
+                    model=data.get("model"),
+                )
+                self._send_json({"created": created, "count": len(created)})
+                return
+
+            if path == "/api/import/url":
+                data = self._read_json_body()
+                url = (data.get("url") or "").strip()
+                if not url:
+                    self._send_error_json("url is required")
+                    return
+                art = import_url_to_kb(
+                    store=self.store,
+                    url=url,
+                    project_name=data.get("project") or "Imported Docs",
+                    folder=data.get("folder") or "External References",
+                    template=data.get("template") or "how-to",
+                    use_ai=bool(data.get("use_ai", True)),
+                    provider=data.get("provider"),
+                    model=data.get("model"),
+                )
+                self._send_json({"article": art})
                 return
 
             self._send_error_json("Endpoint not found", HTTPStatus.NOT_FOUND)

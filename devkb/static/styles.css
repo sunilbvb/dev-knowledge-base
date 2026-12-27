@@ -1531,3 +1531,74 @@ body.theme-light .markdown-body code.inline-code {
   color: var(--amber);
   font-weight: 600;
 }
+
+/* Freshness badges, Tree Drag-Drop, Knowledge Graph, Drift Audit, Print CSS */
+.freshness-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-weight: 500;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.freshness-pill.fresh {
+  background: var(--green-bg);
+  color: var(--green);
+}
+
+.freshness-pill.due {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.tree-row.drag-target {
+  background: var(--accent-bg);
+  outline: 1px dashed var(--accent);
+}
+
+.graph-canvas-wrap {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  border-radius: 10px;
+  padding: 12px;
+  overflow: auto;
+  min-height: 420px;
+}
+
+.drift-row {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drift-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+  text-transform: uppercase;
+}
+
+.drift-badge.drift { background: var(--red-bg); color: var(--red); }
+.drift-badge.review { background: var(--amber-bg); color: var(--amber); }
+.drift-badge.ok { background: var(--green-bg); color: var(--green); }
+
+@media print {
+  .primary-rail, .tree-sidebar, .topbar, .toc-panel, .comment-composer, .meta-right, .attachments-dropzone {
+    display: none !important;
+  }
+  body, .app-shell, .workspace-column, .article-scroll {
+    background: #fff !important;
+    color: #111 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+}

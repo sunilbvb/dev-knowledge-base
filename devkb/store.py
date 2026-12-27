@@ -97,6 +97,8 @@ def dump_frontmatter(meta: Dict[str, Any], body: str) -> str:
         "updated_by",
         "created_at",
         "updated_at",
+        "verified_at",
+        "review_days",
         "status",
         "visibility",
         "tags",
@@ -183,9 +185,48 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
     return result
 
 
+def _find_dkl_binary() -> Optional[str]:
+    found = shutil.which("dkl")
+    if found:
+        return found
+    for candidate in (
+        Path.home() / ".dev-keys-locker" / "bin" / "dkl",
+        Path(__file__).resolve().parent.parent.parent / "dev-keys-locker" / "bin" / "dkl",
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _resolve_locker_uri(uri: str) -> str:
+    """Resolve `locker://<project>/<env>/<KEY>` via Dev Keys Locker (`dkl`) without persisting secrets."""
+    m = re.fullmatch(r"locker://([^/]+)/([^/]+)/([^/]+)", uri.strip())
+    if not m:
+        return ""
+    dkl_bin = _find_dkl_binary()
+    if not dkl_bin:
+        return ""
+    project, env_name, key_name = m.group(1), m.group(2), m.group(3)
+    try:
+        proc = subprocess.run(
+            [dkl_bin, "run", "-p", project, "-e", env_name, "--no-redact", "--skip-schema-check", "--", "python3", "-c", "import os,sys; print(os.environ.get(sys.argv[1], ''), end='')", key_name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
 def mask_secret(secret: str) -> str:
     if not secret:
         return ""
+    if secret.startswith("locker://"):
+        return secret
     if len(secret) <= 8:
         return "•" * len(secret)
     return f"{secret[:4]}{'•' * 8}{secret[-4:]}"
@@ -252,13 +293,16 @@ class KnowledgeBaseStore:
 
     def resolve_api_key(self, provider: str, inline_key: Optional[str] = None) -> str:
         if inline_key and inline_key.strip():
-            return inline_key.strip()
+            val = inline_key.strip()
+            return _resolve_locker_uri(val) if val.startswith("locker://") else val
         secrets = self.get_secrets()
         if secrets.get(provider):
-            return secrets[provider]
+            val = secrets[provider]
+            return _resolve_locker_uri(val) if val.startswith("locker://") else val
         env_name = ENV_KEY_MAP.get(provider)
         if env_name and os.environ.get(env_name):
-            return os.environ[env_name].strip()
+            val = os.environ[env_name].strip()
+            return _resolve_locker_uri(val) if val.startswith("locker://") else val
         return ""
 
     def get_provider_status(self) -> Dict[str, Any]:
@@ -266,6 +310,7 @@ class KnowledgeBaseStore:
         secrets = self.get_secrets()
         status: Dict[str, Any] = {
             "active_provider": cfg["ai"].get("active_provider", "ollama"),
+            "dkl_available": bool(_find_dkl_binary()),
             "providers": {},
         }
         for name, settings in cfg["ai"].items():
@@ -275,10 +320,15 @@ class KnowledgeBaseStore:
             saved_key = secrets.get(name, "")
             env_key = os.environ.get(env_name, "") if env_name else ""
             effective_key = saved_key or env_key
+            source = "none"
+            if saved_key:
+                source = "dkl" if saved_key.startswith("locker://") else "saved"
+            elif env_key:
+                source = "dkl" if env_key.startswith("locker://") else "env"
             status["providers"][name] = {
                 **settings,
                 "has_key": bool(effective_key),
-                "key_source": "saved" if saved_key else ("env" if env_key else "none"),
+                "key_source": source,
                 "masked_key": mask_secret(effective_key),
             }
         return status
@@ -394,6 +444,18 @@ class KnowledgeBaseStore:
         default_ts = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         attachments = self.list_attachments(project_slug, article_id)
 
+        verified_at = str(meta.get("verified_at") or "").strip()
+        review_days = int(meta.get("review_days", 90) or 90)
+        verification_status = "unverified"
+        days_since_verified: Optional[int] = None
+        if verified_at:
+            try:
+                v_dt = datetime.fromisoformat(verified_at.replace("Z", "+00:00"))
+                days_since_verified = max(0, (datetime.now(timezone.utc) - v_dt).days)
+                verification_status = "due" if days_since_verified > review_days else "fresh"
+            except ValueError:
+                verification_status = "unverified"
+
         return {
             "id": article_id,
             "title": title,
@@ -404,6 +466,10 @@ class KnowledgeBaseStore:
             "updated_by": meta.get("updated_by") or meta.get("author") or "Developer",
             "created_at": meta.get("created_at") or default_ts,
             "updated_at": meta.get("updated_at") or default_ts,
+            "verified_at": verified_at,
+            "review_days": review_days,
+            "verification_status": verification_status,
+            "days_since_verified": days_since_verified,
             "status": meta.get("status") or "published",
             "visibility": meta.get("visibility") or "Visible to article readers",
             "tags": meta.get("tags") if isinstance(meta.get("tags"), list) else [],
@@ -536,6 +602,8 @@ class KnowledgeBaseStore:
             "updated_by": author,
             "created_at": data.get("created_at") or now,
             "updated_at": data.get("updated_at") or now,
+            "verified_at": data.get("verified_at") or "",
+            "review_days": int(data.get("review_days", 90) or 90),
             "status": data.get("status") or "published",
             "visibility": data.get("visibility") or "Visible to article readers",
             "tags": data.get("tags") or [],
@@ -588,6 +656,8 @@ class KnowledgeBaseStore:
             "updated_by": editor,
             "created_at": existing["created_at"],
             "updated_at": now,
+            "verified_at": patch.get("verified_at", existing.get("verified_at", "")),
+            "review_days": int(patch.get("review_days", existing.get("review_days", 90)) or 90),
             "status": patch.get("status", existing["status"]),
             "visibility": patch.get("visibility", existing["visibility"]),
             "tags": patch.get("tags", existing["tags"]),
@@ -649,6 +719,68 @@ class KnowledgeBaseStore:
             )
 
         return self.get_article(article_id)
+
+    def verify_article(
+        self,
+        article_id: str,
+        author: Optional[str] = None,
+        review_days: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Mark an article as freshly verified at the current UTC timestamp."""
+        existing = self.get_article(article_id)
+        if not existing:
+            return None
+        cfg = self.get_config()
+        verifier = (author or cfg.get("default_author") or "Developer").strip()
+        now = utc_now_iso()
+        patch: Dict[str, Any] = {"verified_at": now, "updated_by": verifier}
+        if review_days is not None:
+            patch["review_days"] = int(review_days)
+        updated = self.update_article(article_id, patch)
+        self._record_activity(
+            article_id=article_id,
+            author=verifier,
+            action="Verified article",
+            details=f"Verified accuracy (review cycle: {patch.get('review_days', existing.get('review_days', 90))} days)",
+        )
+        return self.get_article(article_id) if updated else None
+
+    def build_knowledge_graph(self, project_slug: Optional[str] = None) -> Dict[str, Any]:
+        """Build a node-link graph of projects, articles, tags, and [[ID]] references."""
+        articles = self.list_articles(project_slug=project_slug, include_body=True)
+        nodes: List[Dict[str, Any]] = []
+        edges: List[Dict[str, Any]] = []
+        seen_nodes: set[str] = set()
+        link_re = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]")
+        article_ids = {a["id"] for a in articles}
+
+        for art in articles:
+            aid = art["id"]
+            if aid not in seen_nodes:
+                nodes.append(
+                    {
+                        "id": aid,
+                        "type": "article",
+                        "label": art["title"],
+                        "project": art["project"],
+                        "project_slug": art["project_slug"],
+                        "folder": art["folder"],
+                        "verification_status": art.get("verification_status", "unverified"),
+                    }
+                )
+                seen_nodes.add(aid)
+            for tag in art.get("tags", []):
+                tid = f"tag:{tag}"
+                if tid not in seen_nodes:
+                    nodes.append({"id": tid, "type": "tag", "label": f"#{tag}"})
+                    seen_nodes.add(tid)
+                edges.append({"source": aid, "target": tid, "type": "tag"})
+            for match in link_re.findall(art.get("body", "")):
+                target = match.strip()
+                if target in article_ids and target != aid:
+                    edges.append({"source": aid, "target": target, "type": "wiki"})
+
+        return {"nodes": nodes, "edges": edges}
 
     def delete_article(self, article_id: str) -> bool:
         existing = self.get_article(article_id)
@@ -991,44 +1123,106 @@ class KnowledgeBaseStore:
     # Multi-page Static Site Builder & Git Helpers
     # ------------------------------------------------------------------
     @staticmethod
-    def _simple_md_to_html(md_text: str) -> str:
-        """Convert Markdown body to clean HTML for static site generation."""
+    def _render_inline_html(text: str, root_rel: str = "../") -> str:
+        s = html.escape(text)
+        code_slots: List[str] = []
+
+        def _hold_code(m: re.Match[str]) -> str:
+            idx = len(code_slots)
+            code_slots.append(f'<code class="inline-code">{m.group(1)}</code>')
+            return f"@@CODE_{idx}@@"
+
+        s = re.sub(r"`([^`]+)`", _hold_code, s)
+        s = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", r'<img src="\2" alt="\1" style="max-width:100%;border-radius:8px;"/>', s)
+        s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2" target="_blank" rel="noopener">\1</a>', s)
+        s = re.sub(
+            r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]",
+            lambda m: f'<a class="wiki-link" href="{root_rel}articles/{m.group(1).strip()}.html">{(m.group(2) or m.group(1)).strip()}</a>',
+            s,
+        )
+        s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
+        s = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", s)
+        s = re.sub(r"~~([^~]+)~~", r"<del>\1</del>", s)
+        for idx, val in enumerate(code_slots):
+            s = s.replace(f"@@CODE_{idx}@@", val)
+        return s
+
+    @classmethod
+    def _simple_md_to_html(cls, md_text: str, root_rel: str = "../") -> str:
+        """Convert Markdown body (including tables, callouts, checklists, wiki links) to clean HTML for static site generation."""
         lines = md_text.splitlines()
         out: List[str] = []
         i = 0
         while i < len(lines):
             line = lines[i]
-            if line.startswith("```"):
-                lang = html.escape(line[3:].strip() or "text")
+            if line.strip().startswith("```"):
+                lang = line.strip()[3:].strip() or "text"
                 i += 1
                 buf = []
-                while i < len(lines) and not lines[i].startswith("```"):
-                    buf.append(html.escape(lines[i]))
+                while i < len(lines) and not lines[i].strip().startswith("```"):
+                    buf.append(lines[i])
                     i += 1
                 i += 1
-                out.append(f'<pre data-lang="{lang}"><code>{chr(10).join(buf)}</code></pre>')
+                raw_code = "\n".join(buf)
+                if lang.lower() == "mermaid":
+                    out.append(f'<div class="mermaid-src"><pre data-lang="mermaid"><code>{html.escape(raw_code)}</code></pre></div>')
+                else:
+                    out.append(f'<pre data-lang="{html.escape(lang)}"><code>{html.escape(raw_code)}</code></pre>')
                 continue
             if not line.strip():
+                i += 1
+                continue
+            if re.match(r"^(-{3,}|\*{3,}|_{3,})$", line.strip()):
+                out.append("<hr/>")
                 i += 1
                 continue
             m_h = re.match(r"^(#{1,4})\s+(.+)$", line)
             if m_h:
                 lvl = len(m_h.group(1))
-                out.append(f"<h{lvl}>{html.escape(m_h.group(2).strip())}</h{lvl}>")
+                out.append(f"<h{lvl}>{cls._render_inline_html(m_h.group(2).strip(), root_rel)}</h{lvl}>")
                 i += 1
                 continue
             if line.startswith(">"):
                 q = []
                 while i < len(lines) and lines[i].startswith(">"):
-                    q.append(html.escape(lines[i].lstrip("> ").strip()))
+                    q.append(re.sub(r"^>\s?", "", lines[i]))
                     i += 1
-                out.append(f"<blockquote>{'<br/>'.join(q)}</blockquote>")
+                first = q[0] if q else ""
+                m_alert = re.match(r"^\[!(NOTE|TIP|WARNING|IMPORTANT|CAUTION|INFO|DEPRECATED)\]\s*(.*)$", first, re.I)
+                if m_alert:
+                    kind = m_alert.group(1).lower()
+                    cls_name = "warning" if kind in ("warning", "caution") else ("tip" if kind == "tip" else "info")
+                    rest = " ".join(x for x in [m_alert.group(2), *q[1:]] if x)
+                    out.append(f'<div class="callout {cls_name}"><strong>{m_alert.group(1).upper()}:</strong> {cls._render_inline_html(rest, root_rel)}</div>')
+                else:
+                    out.append(f"<blockquote>{'<br/>'.join(cls._render_inline_html(x, root_rel) for x in q)}</blockquote>")
+                continue
+            if "|" in line and i + 1 < len(lines) and re.match(r"^\s*\|?[\s:-]+\|[\s|:-]*$", lines[i + 1]):
+                def _row(r: str) -> List[str]:
+                    return [c.strip() for c in r.strip().strip("|").split("|")]
+                headers = _row(line)
+                i += 2
+                rows = []
+                while i < len(lines) and "|" in lines[i] and lines[i].strip():
+                    rows.append(_row(lines[i]))
+                    i += 1
+                thead = "<thead><tr>" + "".join(f"<th>{cls._render_inline_html(h, root_rel)}</th>" for h in headers) + "</tr></thead>"
+                tbody = "<tbody>" + "".join(
+                    "<tr>" + "".join(f"<td>{cls._render_inline_html(r[idx] if idx < len(r) else '', root_rel)}</td>" for idx in range(len(headers))) + "</tr>"
+                    for r in rows
+                ) + "</tbody>"
+                out.append(f"<table>{thead}{tbody}</table>")
                 continue
             if re.match(r"^\s*[-*+]\s+", line):
                 items = []
                 while i < len(lines) and re.match(r"^\s*[-*+]\s+", lines[i]):
                     item_text = re.sub(r"^\s*[-*+]\s+", "", lines[i])
-                    items.append(f"<li>{html.escape(item_text)}</li>")
+                    task = re.match(r"^\[([ xX])\]\s+(.+)$", item_text)
+                    if task:
+                        chk = "checked" if task.group(1).lower() == "x" else ""
+                        items.append(f'<li style="list-style:none;"><input type="checkbox" disabled {chk}/> {cls._render_inline_html(task.group(2), root_rel)}</li>')
+                    else:
+                        items.append(f"<li>{cls._render_inline_html(item_text, root_rel)}</li>")
                     i += 1
                 out.append(f"<ul>{''.join(items)}</ul>")
                 continue
@@ -1036,14 +1230,14 @@ class KnowledgeBaseStore:
                 items = []
                 while i < len(lines) and re.match(r"^\s*\d+\.\s+", lines[i]):
                     item_text = re.sub(r"^\s*\d+\.\s+", "", lines[i])
-                    items.append(f"<li>{html.escape(item_text)}</li>")
+                    items.append(f"<li>{cls._render_inline_html(item_text, root_rel)}</li>")
                     i += 1
                 out.append(f"<ol>{''.join(items)}</ol>")
                 continue
-            para = [html.escape(line)]
+            para = [cls._render_inline_html(line, root_rel)]
             i += 1
             while i < len(lines) and lines[i].strip() and not lines[i].startswith(("#", ">", "```")):
-                para.append(html.escape(lines[i]))
+                para.append(cls._render_inline_html(lines[i], root_rel))
                 i += 1
             out.append(f"<p>{' '.join(para)}</p>")
         return "\n".join(out)
@@ -1091,9 +1285,15 @@ class KnowledgeBaseStore:
             "aside ul{list-style:none;padding:0;margin:0}aside li{margin:4px 0}"
             "aside a{display:block;padding:6px 8px;border-radius:6px;color:#c7cbd1;text-decoration:none;font-size:13px}"
             "aside a:hover{background:#25272d;color:#fff}code{font-family:ui-monospace,Menlo,monospace;font-size:.88em;color:#679eff}"
+            "code.inline-code{background:#25272d;padding:1px 5px;border-radius:4px;color:#e6b86a}"
             "main{padding:36px 52px;max-width:860px}h1{color:#fff;margin-top:6px}.meta{font-size:12.5px;color:#9aa0aa}"
             "pre{background:#15161b;border:1px solid #2b2d35;padding:14px;border-radius:8px;overflow:auto}"
             "blockquote{border-left:3px solid #4c8dff;background:rgba(76,141,255,.08);margin:14px 0;padding:10px 14px}"
+            ".callout{border-left:3px solid #4c8dff;background:rgba(76,141,255,.08);margin:14px 0;padding:10px 14px;border-radius:0 8px 8px 0}"
+            ".callout.tip{border-left-color:#4ec98b;background:rgba(78,201,139,.12)}"
+            ".callout.warning{border-left-color:#f0b44c;background:rgba(240,180,76,.12)}"
+            "table{width:100%;border-collapse:collapse;margin:14px 0}th,td{border:1px solid #2b2d35;padding:8px 12px;text-align:left}th{background:#25272d}"
+            ".wiki-link{background:rgba(76,141,255,.14);color:#679eff;padding:1px 6px;border-radius:4px;text-decoration:none;font-family:ui-monospace,Menlo,monospace}"
         )
         (dest / "style.css").write_text(css, encoding="utf-8")
         (dest / "search-index.json").write_text(json.dumps(search_index, indent=2), encoding="utf-8")
@@ -1167,10 +1367,54 @@ class KnowledgeBaseStore:
                 timeout=5,
                 check=False,
             )
+            rem = subprocess.run(
+                ["git", "-C", str(self.root), "remote", "get-url", "origin"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            br = subprocess.run(
+                ["git", "-C", str(self.root), "rev-parse", "--abbrev-ref", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
             changes = [line for line in st.stdout.splitlines() if line.strip()]
-            return {"is_git": True, "repo_root": top.stdout.strip(), "changes": changes, "dirty": bool(changes)}
+            return {
+                "is_git": True,
+                "repo_root": top.stdout.strip(),
+                "remote_url": rem.stdout.strip() if rem.returncode == 0 else "",
+                "branch": br.stdout.strip() if br.returncode == 0 else "",
+                "changes": changes,
+                "dirty": bool(changes),
+            }
         except (OSError, subprocess.SubprocessError):
             return {"is_git": False, "changes": []}
+
+    def git_init(self, remote_url: str = "", branch: str = "main") -> Dict[str, Any]:
+        """Initialize Git in the Knowledge Base root and optionally set origin remote."""
+        st = self.git_status()
+        if not st.get("is_git"):
+            res = subprocess.run(
+                ["git", "-C", str(self.root), "init", "-b", branch],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if res.returncode != 0:
+                res2 = subprocess.run(["git", "-C", str(self.root), "init"], capture_output=True, text=True, timeout=10, check=False)
+                if res2.returncode != 0:
+                    raise RuntimeError(f"git init failed: {(res2.stderr or res.stderr).strip()}")
+        if remote_url.strip():
+            cur = subprocess.run(["git", "-C", str(self.root), "remote", "get-url", "origin"], capture_output=True, text=True, timeout=5, check=False)
+            cmd = ["git", "-C", str(self.root), "remote", "set-url" if cur.returncode == 0 else "add", "origin", remote_url.strip()]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=5, check=False)
+            if r.returncode != 0:
+                raise RuntimeError(f"git remote failed: {r.stderr.strip()}")
+        return self.git_status()
 
     def git_commit(self, message: str) -> Dict[str, Any]:
         """Stage Knowledge Base changes and create a Git commit."""
@@ -1193,3 +1437,22 @@ class KnowledgeBaseStore:
         if cmt.returncode != 0:
             raise RuntimeError(f"git commit failed: {(cmt.stderr or cmt.stdout).strip()}")
         return {"committed": True, "message": msg, "output": cmt.stdout.strip()}
+
+    def git_push(self, remote: str = "origin", branch: str = "") -> Dict[str, Any]:
+        """Push committed Knowledge Base changes to the configured Git remote."""
+        st = self.git_status()
+        if not st.get("is_git"):
+            raise RuntimeError("Knowledge Base directory is not inside a Git repository.")
+        if not st.get("remote_url"):
+            raise RuntimeError("No 'origin' remote is configured.")
+        target_branch = branch.strip() or st.get("branch") or "main"
+        res = subprocess.run(
+            ["git", "-C", str(self.root), "push", "-u", remote, target_branch],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"git push failed: {(res.stderr or res.stdout).strip()}")
+        return {"pushed": True, "remote": remote, "branch": target_branch, "output": (res.stdout or res.stderr).strip()}

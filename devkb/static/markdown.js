@@ -138,12 +138,24 @@ function renderMermaidSvg(rawCode) {
       `${actorBoxes}${msgLines}</svg>`;
   }
 
-  // Flowchart / Graph LR or TD renderer
-  if (head.startsWith("flowchart") || head.startsWith("graph")) {
+  // Flowchart / Graph LR or TD / stateDiagram renderer
+  if (head.startsWith("flowchart") || head.startsWith("graph") || head.startsWith("statediagram")) {
+    const isState = head.startsWith("statediagram");
     const isHorizontal = /\b(LR|RL)\b/i.test(head);
     const nodes = new Map();
     const edges = [];
     for (const ln of lines.slice(1)) {
+      if (isState) {
+        const sm = ln.match(/^(\[\*\]|[a-zA-Z0-9_-]+)\s*-->\s*(\[\*\]|[a-zA-Z0-9_-]+)(?:\s*:\s*(.+))?$/);
+        if (sm) {
+          const fromId = sm[1] === "[*]" ? "Start" : sm[1];
+          const toId = sm[2] === "[*]" ? "End" : sm[2];
+          if (!nodes.has(fromId)) nodes.set(fromId, fromId);
+          if (!nodes.has(toId)) nodes.set(toId, toId);
+          edges.push({ from: fromId, to: toId, label: (sm[3] || "").trim() });
+        }
+        continue;
+      }
       const edgeMatch = ln.match(/^(.+?)\s*(?:-->|--\s*"?([^"-]+)"?\s*-->|---)\s*(.+)$/);
       if (edgeMatch) {
         const left = parseMermaidNode(edgeMatch[1]);
@@ -185,13 +197,75 @@ function renderMermaidSvg(rawCode) {
       const p = pos.get(id);
       const rawLabel = nodes.get(id) || id;
       const label = rawLabel.length > 24 ? `${rawLabel.slice(0, 22)}…` : rawLabel;
-      return `<rect x="${p.x}" y="${p.y}" width="${boxW}" height="${boxH}" rx="8" fill="var(--bg-surface)" stroke="var(--accent)" stroke-width="1.5"/>` +
+      const rx = isState ? 20 : 8;
+      return `<rect x="${p.x}" y="${p.y}" width="${boxW}" height="${boxH}" rx="${rx}" fill="var(--bg-surface)" stroke="var(--accent)" stroke-width="1.5"/>` +
         `<text x="${p.x + boxW / 2}" y="${p.y + 26}" text-anchor="middle" fill="var(--text-strong)" font-size="11" font-weight="600">${escapeHtml(label)}</text>`;
     }).join("");
 
     return `<svg class="mermaid-svg" viewBox="0 0 ${width} ${height}" width="100%" style="max-width:${width}px">` +
       `<defs><marker id="mf-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"/></marker></defs>` +
       `${edgesSvg}${nodesSvg}</svg>`;
+  }
+
+  // ClassDiagram / ERDiagram renderer
+  if (head.startsWith("classdiagram") || head.startsWith("erdiagram")) {
+    const isEr = head.startsWith("erdiagram");
+    const entities = new Map();
+    const relations = [];
+    let currentBlock = null;
+
+    for (const ln of lines.slice(1)) {
+      if (ln === "}") { currentBlock = null; continue; }
+      const blk = ln.match(/^(?:class\s+)?([a-zA-Z0-9_-]+)\s*\{$/);
+      if (blk) {
+        currentBlock = blk[1];
+        if (!entities.has(currentBlock)) entities.set(currentBlock, []);
+        continue;
+      }
+      if (currentBlock) {
+        entities.get(currentBlock).push(ln);
+        continue;
+      }
+      const rel = ln.match(/^([a-zA-Z0-9_-]+)\s+([|.o}{<>*\-]+)\s+([a-zA-Z0-9_-]+)(?:\s*:\s*(.+))?$/);
+      if (rel) {
+        if (!entities.has(rel[1])) entities.set(rel[1], []);
+        if (!entities.has(rel[3])) entities.set(rel[3], []);
+        relations.push({ from: rel[1], to: rel[3], label: (rel[4] || "").trim() });
+      }
+    }
+    const names = [...entities.keys()];
+    if (!names.length) return null;
+    const boxW = 190;
+    const stepX = 230;
+    const width = Math.max(460, names.length * stepX + 30);
+    const maxFields = Math.max(1, ...names.map((n) => entities.get(n).length));
+    const boxH = 40 + maxFields * 18;
+    const height = boxH + 70;
+
+    const boxesSvg = names.map((name, idx) => {
+      const x = 20 + idx * stepX;
+      const y = 20;
+      const fields = entities.get(name);
+      const fieldText = fields.slice(0, 6).map((f, fi) =>
+        `<text x="${x + 10}" y="${y + 44 + fi * 17}" fill="var(--text-secondary)" font-size="11" font-family="var(--font-mono)">${escapeHtml(f.slice(0, 24))}</text>`
+      ).join("");
+      return `<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="8" fill="var(--bg-surface)" stroke="${isEr ? "var(--green)" : "var(--accent)"}" stroke-width="1.5"/>` +
+        `<text x="${x + boxW / 2}" y="${y + 22}" text-anchor="middle" fill="var(--text-strong)" font-size="12" font-weight="700">${escapeHtml(name)}</text>` +
+        `<line x1="${x}" y1="${y + 30}" x2="${x + boxW}" y2="${y + 30}" stroke="var(--border-strong)"/>${fieldText}`;
+    }).join("");
+
+    const relSvg = relations.map((r) => {
+      const i1 = names.indexOf(r.from);
+      const i2 = names.indexOf(r.to);
+      if (i1 < 0 || i2 < 0) return "";
+      const x1 = 20 + i1 * stepX + boxW / 2;
+      const x2 = 20 + i2 * stepX + boxW / 2;
+      const y = boxH + 40;
+      return `<path d="M ${x1} ${boxH + 20} L ${x1} ${y} L ${x2} ${y} L ${x2} ${boxH + 20}" fill="none" stroke="var(--accent)" stroke-width="1.5"/>` +
+        (r.label ? `<text x="${(x1 + x2) / 2}" y="${y - 6}" text-anchor="middle" fill="var(--text-secondary)" font-size="11">${escapeHtml(r.label)}</text>` : "");
+    }).join("");
+
+    return `<svg class="mermaid-svg" viewBox="0 0 ${width} ${height}" width="100%" style="max-width:${width}px">${boxesSvg}${relSvg}</svg>`;
   }
 
   return null;

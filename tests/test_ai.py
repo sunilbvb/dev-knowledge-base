@@ -9,7 +9,10 @@ from unittest.mock import patch
 
 from devkb.ai import (
     _attach_vision_to_messages,
+    _chunk_text,
     ask_knowledge_base,
+    capture_error_log,
+    check_code_drift,
     discover_installed_local_models,
     discover_models,
     generate_from_git,
@@ -20,6 +23,7 @@ from devkb.ai import (
     stream_generate_kb_entry,
     transform_article_with_ai,
 )
+from devkb.importer import import_openapi_spec
 from devkb.store import KnowledgeBaseStore
 
 
@@ -219,6 +223,54 @@ class TestAIEngine(unittest.TestCase):
 
         git_gen = generate_from_git(self.store, repo_dir, rev_range="HEAD~1..HEAD", provider="offline")
         self.assertIn("app.py", git_gen["body"])
+
+    def test_chunking_drift_detector_capture_and_openapi_import(self) -> None:
+        long_md = "\n\n".join(f"## Section {i}\n\n" + ("word " * 250) for i in range(6))
+        chunks = _chunk_text(long_md, max_chars=2500)
+        self.assertGreater(len(chunks), 1)
+
+        ws = Path(self.tmp.name) / "ws"
+        (ws / "src").mkdir(parents=True)
+        (ws / "src" / "real.py").write_text("ok = True\n", encoding="utf-8")
+
+        self.store.create_article(
+            {
+                "id": "ENG-A-301",
+                "title": "Service Entrypoint",
+                "project": "Engineering",
+                "body": "Valid path `src/real.py` and missing path `src/deleted_file.py`.",
+            }
+        )
+        drift = check_code_drift(self.store, workspace_dir=ws)
+        self.assertEqual(drift["flagged_count"], 1)
+        self.assertEqual(drift["reports"][0]["status"], "drift")
+        self.assertIn("src/deleted_file.py", drift["reports"][0]["missing_paths"])
+
+        cap = capture_error_log(
+            self.store,
+            log_text="Traceback (most recent call last):\nConnectionError: Redis timeout on port 6379",
+            command="pytest tests/",
+            save=True,
+            provider="offline",
+        )
+        self.assertIsNotNone(cap["article"])
+        self.assertIn("troubleshooting", cap["article"]["tags"])
+
+        openapi_spec = json.dumps(
+            {
+                "openapi": "3.0.0",
+                "info": {"title": "Orders API", "version": "1.0.0"},
+                "paths": {
+                    "/orders": {
+                        "get": {"tags": ["Orders"], "summary": "List orders"},
+                        "post": {"tags": ["Orders"], "summary": "Create order"},
+                    }
+                },
+            }
+        )
+        created = import_openapi_spec(self.store, openapi_spec, project_name="Orders")
+        self.assertEqual(len(created), 1)
+        self.assertIn("/orders", created[0]["body"])
 
 
 if __name__ == "__main__":

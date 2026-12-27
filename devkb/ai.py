@@ -1116,53 +1116,140 @@ def _cosine_sim(a: List[float], b: List[float]) -> float:
     return sum(x * y for x, y in zip(a, b))
 
 
+def _chunk_text(text: str, max_chars: int = 3000) -> List[str]:
+    """Split long Markdown articles along H2/H3 heading boundaries for chunked embeddings."""
+    if len(text) <= max_chars:
+        return [text]
+    sections = re.split(r"(?m)(?=^#{2,3}\s+)", text)
+    chunks: List[str] = []
+    buf = ""
+    for sec in sections:
+        if len(buf) + len(sec) <= max_chars:
+            buf += sec
+        else:
+            if buf.strip():
+                chunks.append(buf.strip())
+            buf = sec[:max_chars]
+    if buf.strip():
+        chunks.append(buf.strip())
+    return chunks or [text[:max_chars]]
+
+
+def _average_vectors(vecs: List[List[float]]) -> List[float]:
+    if not vecs:
+        return []
+    dim = len(vecs[0])
+    acc = [0.0] * dim
+    count = 0
+    for v in vecs:
+        if len(v) != dim:
+            continue
+        for idx, val in enumerate(v):
+            acc[idx] += val
+        count += 1
+    if not count:
+        return vecs[0]
+    norm = math.sqrt(sum(x * x for x in acc)) or 1.0
+    return [x / norm for x in acc]
+
+
 def _compute_embedding(
     store: KnowledgeBaseStore,
     text: str,
     allow_local_probe: bool = True,
     force_backend: Optional[str] = None,
 ) -> Tuple[List[float], str]:
-    """Compute an embedding via LM Studio if requested/available, else deterministic local vector."""
-    clipped = text[:4000]
+    """Compute a chunk-averaged embedding via LM Studio, Ollama, OpenAI, or deterministic local vector."""
+    chunks = _chunk_text(text, max_chars=3000)
     if force_backend == "local-hash-128":
-        return _local_hash_embedding(clipped), "local-hash-128"
+        return _average_vectors([_local_hash_embedding(c) for c in chunks]), "local-hash-128"
 
     cfg = store.get_config()["ai"]
     local_url = cfg.get("local_openai", {}).get("base_url", "http://localhost:1234/v1").rstrip("/")
+    ollama_url = cfg.get("ollama", {}).get("base_url", "http://localhost:11434").rstrip("/")
+
+    def _embed_via_openai_compatible(base: str, model_name: str, api_key: str = "") -> List[float]:
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+        vecs = []
+        for ch in chunks[:6]:
+            emb_resp = _http_json(
+                f"{base}/embeddings",
+                method="POST",
+                payload={"model": model_name, "input": ch},
+                headers=headers,
+                timeout=12,
+            )
+            vec = emb_resp.get("data", [{}])[0].get("embedding")
+            if isinstance(vec, list) and vec:
+                vecs.append([float(x) for x in vec])
+        return _average_vectors(vecs)
 
     if force_backend and force_backend.startswith("local_openai:"):
         emb_model = force_backend.split(":", 1)[1]
         try:
-            emb_resp = _http_json(
-                f"{local_url}/embeddings",
-                method="POST",
-                payload={"model": emb_model, "input": clipped},
-                timeout=10,
-            )
-            vec = emb_resp.get("data", [{}])[0].get("embedding")
-            if isinstance(vec, list) and vec:
-                return [float(x) for x in vec], force_backend
+            vec = _embed_via_openai_compatible(local_url, emb_model)
+            if vec:
+                return vec, force_backend
         except AIProviderError:
-            return _local_hash_embedding(clipped), "local-hash-128"
+            return _average_vectors([_local_hash_embedding(c) for c in chunks]), "local-hash-128"
+
+    if force_backend and force_backend.startswith("ollama:"):
+        emb_model = force_backend.split(":", 1)[1]
+        try:
+            vecs = []
+            for ch in chunks[:6]:
+                resp = _http_json(f"{ollama_url}/api/embeddings", method="POST", payload={"model": emb_model, "prompt": ch}, timeout=12)
+                v = resp.get("embedding")
+                if isinstance(v, list) and v:
+                    vecs.append([float(x) for x in v])
+            avg = _average_vectors(vecs)
+            if avg:
+                return avg, force_backend
+        except AIProviderError:
+            return _average_vectors([_local_hash_embedding(c) for c in chunks]), "local-hash-128"
+
+    if force_backend and force_backend.startswith("openai:"):
+        emb_model = force_backend.split(":", 1)[1]
+        oai_key = store.resolve_api_key("openai")
+        if oai_key:
+            try:
+                vec = _embed_via_openai_compatible(cfg.get("openai", {}).get("base_url", "https://api.openai.com/v1").rstrip("/"), emb_model, oai_key)
+                if vec:
+                    return vec, force_backend
+            except AIProviderError:
+                pass
+        return _average_vectors([_local_hash_embedding(c) for c in chunks]), "local-hash-128"
 
     if allow_local_probe:
+        # 1. Try LM Studio embedding models
         try:
             models_resp = _http_json(f"{local_url}/models", timeout=2)
             emb_models = [m.get("id", "") for m in models_resp.get("data", []) if "embed" in m.get("id", "").lower()]
             if emb_models:
-                emb_resp = _http_json(
-                    f"{local_url}/embeddings",
-                    method="POST",
-                    payload={"model": emb_models[0], "input": clipped},
-                    timeout=10,
-                )
-                vec = emb_resp.get("data", [{}])[0].get("embedding")
-                if isinstance(vec, list) and vec:
-                    return [float(x) for x in vec], f"local_openai:{emb_models[0]}"
+                vec = _embed_via_openai_compatible(local_url, emb_models[0])
+                if vec:
+                    return vec, f"local_openai:{emb_models[0]}"
         except AIProviderError:
             pass
 
-    return _local_hash_embedding(clipped), "local-hash-128"
+        # 2. Try Ollama embedding models
+        try:
+            tags_resp = _http_json(f"{ollama_url}/api/tags", timeout=2)
+            ol_emb = [m.get("name", "") for m in tags_resp.get("models", []) if "embed" in m.get("name", "").lower()]
+            if ol_emb:
+                vecs = []
+                for ch in chunks[:6]:
+                    resp = _http_json(f"{ollama_url}/api/embeddings", method="POST", payload={"model": ol_emb[0], "prompt": ch}, timeout=12)
+                    v = resp.get("embedding")
+                    if isinstance(v, list) and v:
+                        vecs.append([float(x) for x in v])
+                avg = _average_vectors(vecs)
+                if avg:
+                    return avg, f"ollama:{ol_emb[0]}"
+        except AIProviderError:
+            pass
+
+    return _average_vectors([_local_hash_embedding(c) for c in chunks]), "local-hash-128"
 
 
 def reindex_semantic_index(store: KnowledgeBaseStore) -> Dict[str, Any]:
@@ -1387,4 +1474,153 @@ def stream_ask_knowledge_base(
         "citations": citations,
         "provider_used": used_provider,
         "model_used": used_model,
+    }
+
+
+def check_code_drift(
+    store: KnowledgeBaseStore,
+    workspace_dir: Optional[str | Path] = None,
+    project_slug: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Inspect KB articles for missing referenced file paths, stale verification dates, or recent git changes."""
+    root = Path(workspace_dir).expanduser().resolve() if workspace_dir else store.root.parent
+    if not root.is_dir():
+        root = store.root
+
+    # Collect recently modified files in git if available
+    recent_git_files: set[str] = set()
+    git_log = subprocess.run(
+        ["git", "-C", str(root), "log", "--name-only", "--pretty=format:", "-n", "10"],
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+    if git_log.returncode == 0:
+        recent_git_files = {ln.strip() for ln in git_log.stdout.splitlines() if ln.strip()}
+
+    articles = store.list_articles(project_slug=project_slug, include_body=True)
+    path_re = re.compile(r"`([a-zA-Z0-9_./-]+\.[a-zA-Z0-9]{1,8})`")
+    reports: List[Dict[str, Any]] = []
+
+    for art in articles:
+        body = art.get("body", "")
+        refs = sorted(set(path_re.findall(body)))
+        # Filter out obvious URLs, version numbers, or common non-file tokens like app.example
+        file_refs = [
+            r for r in refs
+            if "/" in r or r.endswith((".py", ".js", ".ts", ".md", ".json", ".yaml", ".yml", ".toml", ".sh", ".css", ".html"))
+        ]
+        missing_paths: List[str] = []
+        changed_paths: List[str] = []
+        for ref in file_refs:
+            clean = ref.lstrip("./")
+            if clean.startswith(("http", "localhost")):
+                continue
+            candidate_root = root / clean
+            candidate_kb = store.root / clean
+            # Check if file exists anywhere under root by basename if relative path isn't exact
+            exists = candidate_root.exists() or candidate_kb.exists()
+            if not exists and "/" not in clean:
+                exists = any(root.rglob(clean))
+            if not exists and ("/" in clean or clean in ("README.md", "pyproject.toml", "package.json")):
+                # Only flag relative paths that look like repo files (skip template examples like /path/to/...)
+                if not clean.startswith(("path/", "usr/", "etc/", "var/", "tmp/")):
+                    missing_paths.append(ref)
+            if clean in recent_git_files:
+                changed_paths.append(ref)
+
+        ver_status = art.get("verification_status", "unverified")
+        drift_reasons: List[str] = []
+        if missing_paths:
+            drift_reasons.append(f"Missing referenced file(s): {', '.join(missing_paths[:4])}")
+        if changed_paths:
+            drift_reasons.append(f"Referenced file(s) changed in recent commits: {', '.join(changed_paths[:4])}")
+        if ver_status == "due":
+            drift_reasons.append(f"Verification overdue ({art.get('days_since_verified')}d > {art.get('review_days')}d)")
+
+        status = "drift" if missing_paths else ("review" if drift_reasons else "ok")
+        reports.append(
+            {
+                "id": art["id"],
+                "title": art["title"],
+                "project": art["project"],
+                "project_slug": art["project_slug"],
+                "folder": art["folder"],
+                "status": status,
+                "verification_status": ver_status,
+                "verified_at": art.get("verified_at", ""),
+                "missing_paths": missing_paths,
+                "changed_paths": changed_paths,
+                "reasons": drift_reasons,
+            }
+        )
+
+    flagged = [r for r in reports if r["status"] != "ok"]
+    return {
+        "workspace": str(root),
+        "total_articles": len(reports),
+        "flagged_count": len(flagged),
+        "reports": reports,
+    }
+
+
+def capture_error_log(
+    store: KnowledgeBaseStore,
+    log_text: str,
+    command: str = "",
+    project_name: str = "Engineering Playbook",
+    folder: str = "Troubleshooting",
+    save: bool = False,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Search existing runbooks for a command error/stack trace and optionally draft a Troubleshooting article."""
+    cleaned_log = log_text.strip()
+    if not cleaned_log:
+        raise ValueError("log_text is required")
+
+    # Extract key error lines for search
+    lines = [ln.strip() for ln in cleaned_log.splitlines() if ln.strip()]
+    err_lines = [ln for ln in lines if any(k in ln.lower() for k in ("error", "exception", "traceback", "failed", "denied", "timeout", "errno"))]
+    search_query = " ".join((err_lines[-2:] if err_lines else lines[-2:]))[:240]
+    matches = hybrid_search(store, f"{command} {search_query}".strip(), limit=4)
+    for m in matches:
+        m.pop("body", None)
+
+    desc = (
+        f"Command: `{command}`\n\n" if command.strip() else ""
+    ) + f"Create a concise Troubleshooting & Runbook entry diagnosing this terminal error/log:\n```\n{cleaned_log[:8000]}\n```"
+    generated = generate_kb_entry(
+        store=store,
+        description=desc,
+        source_markdown=cleaned_log[:12000],
+        source_name="terminal-capture.log",
+        template="troubleshooting",
+        folder=folder,
+        provider=provider,
+        model=model,
+        api_key=api_key,
+    )
+
+    saved_article = None
+    if save:
+        saved_article = store.create_article(
+            {
+                "title": generated["title"],
+                "project": project_name,
+                "folder": generated["folder"] or folder,
+                "tags": sorted(set([*generated.get("tags", []), "troubleshooting", "captured"])),
+                "callout": generated.get("callout"),
+                "body": generated["body"],
+                "source": f"capture:{generated['provider_used']}:{generated['model_used']}",
+                "source_detail": f"Captured error log ({command or 'stdin'})",
+            }
+        )
+
+    return {
+        "existing_matches": matches,
+        "generated": generated,
+        "article": saved_article,
     }

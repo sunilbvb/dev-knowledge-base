@@ -130,6 +130,40 @@ class TestServerAndCLI(unittest.TestCase):
         self.assertIn("text/event-stream", ctype)
         self.assertIn(b"event: done", sse_raw)
 
+        # 8. Verify, Graph, Drift, Capture, OpenAPI import, and Build-Site endpoints
+        status, _, ver_raw = self._req(f"/api/articles/{art['id']}/verify", method="POST", payload={})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(ver_raw)["article"]["verification_status"], "fresh")
+
+        status, _, graph_raw = self._req("/api/graph")
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(len(json.loads(graph_raw)["nodes"]), 1)
+
+        status, _, drift_raw = self._req("/api/drift")
+        self.assertEqual(status, 200)
+        self.assertIn("reports", json.loads(drift_raw))
+
+        status, _, cap_raw = self._req(
+            "/api/ai/capture",
+            method="POST",
+            payload={"provider": "offline", "log_text": "Error: ECONNREFUSED 127.0.0.1:5432", "save": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertIsNotNone(json.loads(cap_raw)["article"])
+
+        status, _, oapi_raw = self._req(
+            "/api/import/openapi",
+            method="POST",
+            payload={"spec": json.dumps({"info": {"title": "Users"}, "paths": {"/users": {"get": {"summary": "List"}}}})},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(oapi_raw)["count"], 1)
+
+        site_out = Path(self.tmp.name) / "api-site"
+        status, _, site_raw = self._req("/api/build-site", method="POST", payload={"out_dir": str(site_out)})
+        self.assertEqual(status, 200)
+        self.assertTrue((site_out / "index.html").is_file())
+
     def test_readonly_mode_blocks_mutations(self) -> None:
         ro_kb = Path(self.tmp.name) / "ro-kb"
         ro_server = create_server(ro_kb, host="127.0.0.1", port=0, readonly=True)

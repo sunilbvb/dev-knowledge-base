@@ -2,11 +2,13 @@
 
 # DevKB — Developer Knowledge Base Studio & AI CLI
 
-**A Git-native, YouTrack-inspired Knowledge Base for developers with Local AI (LM Studio / Ollama) and Cloud AI support.**
+**A Git-native, YouTrack-inspired Knowledge Base for developers with Local AI (LM Studio / Ollama / llama.cpp / vLLM), Cloud AI, Built-in MCP Server, and Static Site Generation.**
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero%20(stdlib)-brightgreen.svg)](#quick-start)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+**[Features & How They Work](#features--how-they-work) • [Quick Start](#quick-start) • [CLI Reference](#cli-reference) • [API Reference](API.md) • [FAQ](FAQ.md) • [Contributing](CONTRIBUTING.md)**
 
 </div>
 
@@ -18,37 +20,21 @@
 
 ## Why DevKB?
 
-Developer documentation usually ends up scattered across stale wikis, random `README.md` files, Slack threads, and IDE notes. **DevKB** brings a **JetBrains YouTrack–inspired Knowledge Base** directly into any repository or local workspace — backed by **plain Markdown files with YAML frontmatter** so your entire team's knowledge stays version-controlled in Git.
+Developer documentation usually ends up scattered across stale wikis, random `README.md` files, Slack threads, and IDE notes. **DevKB** brings a **JetBrains YouTrack–inspired Knowledge Base** directly into any repository or local workspace — backed by **plain Markdown files with YAML frontmatter** so your entire team's knowledge stays version-controlled in Git with zero database and zero external runtime dependencies.
 
-Instead of forcing developers to write every runbook or how-to from scratch, DevKB includes an **AI Studio** and **Ask KB** assistant that automatically discovers **your locally installed AI models** (LM Studio, Ollama, llama.cpp, vLLM) or connects via **Cloud AI API keys** (OpenAI, Anthropic Claude, Google Gemini, OpenRouter).
+Instead of forcing developers to write every runbook, ADR, or how-to from scratch, DevKB pairs a rich 3-pane Web Studio with an **AI Studio**, **Ask KB (RAG Q&A)**, **Git-diff synthesis**, and a **Model Context Protocol (MCP) stdio server**. It automatically discovers **locally installed AI models** (LM Studio, Ollama) or connects to **Cloud AI APIs** (OpenAI, Anthropic Claude, Google Gemini, OpenRouter), and works 100% offline with a deterministic **Offline Synthesizer**.
 
 ---
 
-## Key Features
+## Documentation Map
 
-- **YouTrack-Inspired 3-Pane Web Studio**
-  - Dark indigo-accented primary rail + Light/Dark theme toggle
-  - Multi-project & nested folder hierarchy tree (`Projects / Space / Knowledge Base / Folder / Article-ID`)
-  - Rich Markdown reader: callout banners (`NOTE`, `TIP`, `WARNING`, `DEPRECATED`), live **Mermaid diagram rendering**, syntax-highlighted code blocks with copy button, tables, task lists, `[[ARTICLE-ID]]` wiki-links with **Referenced By backlinks**, clickable breadcrumb folder overviews, and toggleable Table of Contents
-  - Split-pane live Markdown editor with formatting toolbar, `Tab` indentation, `E` edit shortcut, `Cmd/Ctrl+S` save, and **clipboard screenshot pasting**
-  - Collapsible **Attachments Gallery** with drag-and-drop uploads and lightbox modal
-  - **Activity & Revision History Timeline** with expandable unified line diffs (`› Details`) and developer comments
-  - `Cmd/Ctrl+K` **Hybrid Search & Command Palette** (`>` quick actions, `↑`/`↓` navigation)
-- **Local-First AI Model Auto-Discovery & Streaming**
-  - Automatically scans and lets you select from **installed local models** on your machine across **LM Studio** (`lms ls` + local model folders) and **Ollama** (`ollama` API + manifests)
-  - Live **SSE token streaming** for AI generation and Ask KB, plus **Vision-to-Article** (attach screenshots/diagrams) and **From Git Diff** synthesis
-  - **Hybrid Semantic Search**: Combines BM25 keyword scoring with local embeddings (`nomic-embed-text` via LM Studio or deterministic local vectors)
-  - One-click **Load in LM Studio** from the UI when a local model isn't loaded yet
-  - Works offline with a built-in deterministic **Offline Synthesizer** fallback
-- **Cloud AI Provider Support (Bring Your Own Key)**
-  - Supports **OpenAI**, **Anthropic Claude**, **Google Gemini**, and **OpenRouter**
-  - Accepts environment variables, per-request keys, or locally saved keys in gitignored `.devkb/secrets.json` (masked in all UI/API responses)
-- **Developer & Agent Workflows**
-  - **AI Studio**: Turn `.md` files, screenshots, Git commit diffs, code snippets, or descriptions into structured `How-To`, `Troubleshooting`, `ADR`, `API Reference`, or `Onboarding` articles
-  - **Ask KB (RAG Q&A)**: Ask natural-language questions across your entire Knowledge Base with clickable article ID citations
-  - **Built-in MCP Server (`dev-kb mcp`)**: Let Claude Code, Cursor, or Antigravity query and write KB articles over stdio Model Context Protocol
-  - **Git Sync & Read-Only Mode**: Commit KB updates straight from the UI, or host internal team docs safely with `dev-kb serve --readonly`
-  - **Multi-Page Static Site Generator (`dev-kb build-site`)**: Build a deployable HTML docs site with client-side search for GitHub Pages / Netlify / Cloudflare Pages
+| Document | Description |
+| --- | --- |
+| **[README.md](README.md)** | Overview, complete feature list & how each feature works, Quick Start, CLI, Markdown syntax, storage format, and architecture |
+| **[API.md](API.md)** | Complete REST API, SSE streaming, Multipart/Base64 uploads, MCP JSON-RPC 2.0, and upstream AI provider API reference with exact headers and request/response payloads |
+| **[FAQ.md](FAQ.md)** | Frequently Asked Questions & answers covering setup, storage, AI models, API keys, security, MCP, read-only hosting, static sites, and troubleshooting |
+| **[CONTRIBUTING.md](CONTRIBUTING.md)** | Local development setup, architecture map, how to add AI providers or templates, coding guidelines, and PR checklist |
+| **[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)** | Community standards and conduct |
 
 ---
 
@@ -56,14 +42,175 @@ Instead of forcing developers to write every runbook or how-to from scratch, Dev
 
 ```mermaid
 flowchart LR
-    CLI["dev-kb CLI / Web Studio (Vanilla ES6 + CSS)"] --> API["ThreadingHTTPServer REST API"]
-    API --> Store["KnowledgeBaseStore (.md + YAML Frontmatter + Attachments + Diffs)"]
-    API --> Importer["Project & Markdown Scanner"]
+    UI["Web Studio (Vanilla ES6 + CSS)"] --> API["ThreadingHTTPServer REST & SSE API"]
+    CLI["dev-kb CLI"] --> Store["KnowledgeBaseStore (.md + YAML Frontmatter)"]
+    MCP["dev-kb mcp (JSON-RPC 2.0 stdio)"] --> Store
+    API --> Store
+    API --> Importer["Directory & Markdown Scanner"]
     API --> AI["Unified AI Engine"]
-    AI --> Local["Local AI (LM Studio / Ollama / llama.cpp)"]
+    CLI --> AI
+    MCP --> AI
+    AI --> Local["Local AI (LM Studio / Ollama / llama.cpp / vLLM)"]
     AI --> Cloud["Cloud APIs (OpenAI / Anthropic / Gemini / OpenRouter)"]
     AI --> Offline["Deterministic Offline Synthesizer"]
 ```
+
+- **Zero external runtime dependencies**: Runs purely on Python 3.9+ standard library (`http.server.ThreadingHTTPServer`, `urllib.request`, `email.parser`, `difflib`, `subprocess`, `json`, `re`, `html`).
+- **Zero-build frontend**: Vanilla ES6 modules (`app.js`, `markdown.js`) + CSS theme variables (`styles.css`) — no Node.js, npm, or bundler required.
+- **Git-native persistence**: Articles live as human-readable `.md` files with YAML frontmatter; project metadata, activity logs, and configs live as clean JSON files; attachments live in per-article folders.
+
+---
+
+## Features & How They Work
+
+### 1. YouTrack-Inspired 3-Pane Web Studio
+
+- **Collapsible Primary Navigation Rail**: Quick access to **Knowledge Base**, **AI Studio**, **Ask KB**, **Import Project**, **AI Providers**, **New Project**, **Export HTML**, **Git Sync** (shown automatically inside a Git repo with a live dirty-file count badge), **Theme Toggle** (Dark / Light), and **Rail Collapse**.
+- **Hierarchical Multi-Project Tree Sidebar**:
+  - Organizes content as `Project Space → Nested Folders → Articles`.
+  - Filter projects via dropdown (`All Projects` or a single project) and filter tree entries live via the `Filter tree...` input (auto-expands matching branches).
+  - Hover any project or folder row and click **`+`** to create a new article directly inside that path.
+  - Project/folder toggle states are tracked smoothly in the UI, and active article ancestors auto-expand when selected.
+- **Interactive Breadcrumbs & Folder Overviews**:
+  - Displays `Projects / <Project Name> / Knowledge Base / <Folder> / <Article-ID>` with a one-click **Copy Article ID** button (`⧉`).
+  - Clicking any project or folder segment opens a **Folder Overview** showing direct subfolders, article cards with excerpts and relative update times, and a **`+ New Article Here`** button.
+- **Dark & Light Themes**: Toggle anytime via the rail button or `>` Command Palette.
+
+### 2. Rich Markdown Reader (Zero-Dependency Renderer)
+
+Built in [`devkb/static/markdown.js`](devkb/static/markdown.js), the reader parses and renders GitHub-Flavored Markdown extensions natively:
+
+- **Headings (`#` to `####`)** with auto-generated anchor IDs feeding the toggleable **"On This Page" Table of Contents** (`H2` and `H3`).
+- **Callout Banners**: Blockquotes starting with `[!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!IMPORTANT]`, `[!CAUTION]`, `[!INFO]`, or `[!DEPRECATED]` render as styled YouTrack-like callout banners.
+- **Article-Level Callout**: Optional frontmatter `callout: {"type": "info|tip|warning", "text": "..."}` renders above the article body.
+- **Live Mermaid Diagram Rendering**: Fenced `mermaid` blocks render inline as themed SVGs for:
+  - `flowchart` / `graph` (`LR`, `RL`, `TD`, `TB`) with labeled edges and node shapes (`[...]`, `(...)`, `{...}`).
+  - `sequenceDiagram` with `participant` aliases, solid (`->`, `->>`), and dashed (`-->`, `-->>`) arrows.
+- **Syntax-Highlighted Code Blocks**: Supports fenced code blocks (including indented blocks inside lists) with token highlighting (strings, comments, keywords, numbers, function calls), language badge, and a one-click **Copy** button.
+- **Wiki-Links & Automatic Backlinks**:
+  - Write `[[ENG-A-4330]]` or `[[ENG-A-4330|Non-modal Commit Guide]]` to link to any article.
+  - DevKB automatically scans all articles and renders a **"Referenced By"** section at the bottom of the target article listing every article linking to it.
+- **GFM Tables, Task Lists, Inline Formatting, Links & Images**: Pipe tables, `- [x]` / `- [ ]` checkboxes, ordered/unordered lists, `**bold**`, `*italic*`, `~~strikethrough~~`, `` `inline code` ``, horizontal rules, and lazy-loaded images.
+- **Article Metadata Bar & Reading Actions**:
+  - Shows creator, last updater, relative timestamps, estimated reading time (200 wpm), visibility/status pill (`Published` / `Draft`), tag chips (`#tag`), **Edit**, **Copy Markdown**, **Download `.md`**, **Delete Article**, and **Table of Contents** toggle.
+  - URL hash routing (`#ENG-A-4330`) lets you bookmark or share direct links to specific articles.
+
+### 3. Split-Pane Live Markdown Editor
+
+- **Live Side-by-Side Preview**: Edit Markdown on the left and see the rendered output instantly on the right.
+- **Metadata Fields**: Edit **Title**, **Folder Path** (moving an article updates its folder immediately), **Tags** (comma-separated), and **Status** (`published`, `draft`, `archived`).
+- **Formatting Toolbar**: One-click inserts for **Bold**, *Italic*, `inline code`, **H2**, **H3**, **Code Block**, **Callout**, **Checklist**, and **Table**.
+- **Clipboard Screenshot Paste**: Paste an image directly from your clipboard (`Cmd/Ctrl+V`) into the editor — DevKB uploads it as an attachment (`paste-<timestamp>.png`) and automatically inserts `![paste-...png](/api/articles/<ID>/attachments/paste-...png)` at your cursor.
+- **Editor Shortcuts**: `Tab` inserts two spaces; `Cmd/Ctrl+S` saves immediately.
+
+### 4. Attachments Gallery & Lightbox
+
+- **Multi-File Drag-and-Drop & File Picker**: Upload images, SVGs, diagrams, logs, PDFs, or any binary file directly on an article page (up to 25 MB per request).
+- **Safe Filename Handling**: Strips path traversal and unsafe characters; auto-appends `_1`, `_2`, etc. to prevent silent overwrites.
+- **Thumbnail Gallery & Lightbox Modal**: Image attachments show thumbnails; other files show uppercase extension badges. Clicking any card opens a lightbox preview with:
+  - **Copy Markdown Embed** (`![name](url)` for images, `[name](url)` for files)
+  - **Download**
+  - **Delete** (hidden in read-only mode)
+- **Automatic Cleanup & Project Moves**: Moving an article to another project moves its attachment directory; deleting an article deletes its attachments.
+
+### 5. Activity Log, Revision Diffs & Developer Comments
+
+- **Automatic Event Tracking**: Every article creation, AI generation, title edit, body edit, folder move, attachment upload/delete, and comment is recorded in `kb/.devkb/activity.json`.
+- **Expandable Unified Diffs**: When an article's title or body changes, DevKB computes a `difflib.unified_diff` (up to 120 lines displayed in UI) and renders a collapsible **`› Details`** panel with color-coded additions (`+`), deletions (`-`), and hunk headers (`@@`).
+- **Filter Tabs**: Switch between **All Activity**, **Revisions**, **Attachments**, and **Comments**.
+- **Comment Composer**: Post developer notes directly below the timeline.
+
+### 6. Hybrid Search & `Cmd/Ctrl+K` Command Palette
+
+- **Hybrid Ranking**: Combines weighted keyword matching (`store.search()`) with vector cosine similarity (`hybrid_search()`):
+  - Keyword weights: exact query in ID (`+12`), exact query in title (`+10`), term in title (`+4`), tags (`+3`), folder (`+2`), body hits (capped at 8 × `0.8`).
+  - Semantic score: cosine similarity × `8.0` against cached vectors in `.devkb/embeddings.json`.
+- **Local Embedding Support with Zero-Config Fallback**:
+  - Clicking **Reindex** (or calling `POST /api/search/reindex`) probes your configured Local OpenAI endpoint (e.g., LM Studio `http://localhost:1234/v1/models`) for any model whose ID contains `embed` (such as `nomic-embed-text`) and computes embeddings via `/embeddings`.
+  - If no local embedding model is loaded, it seamlessly falls back to a deterministic 128-dimensional local hash vector (`local-hash-128`) built from word tokens and character trigrams.
+  - Initial search auto-builds the fast offline index if `.devkb/embeddings.json` does not exist yet so search never blocks on HTTP timeouts.
+- **Command Palette (`Cmd/Ctrl+K`)**:
+  - Focuses the top search box; type any query for live hybrid search (150 ms debounce).
+  - Leave empty or start with **`>`** to access quick actions: **Open AI Studio**, **New Article**, **Configure AI Providers**, **Reindex Semantic Search**, **Ask Knowledge Base**, **Toggle Theme**, and **Export HTML Bundle** (write actions are hidden in `--readonly` mode).
+  - Navigate results with `↑` / `↓`, execute with `Enter`, dismiss with `Esc`.
+
+### 7. Local-First AI Model Auto-Discovery & Management
+
+DevKB automatically detects models available on your machine without manual configuration:
+
+- **LM Studio**:
+  - Runs `lms ls --json` (searching `PATH` and `~/.lmstudio/bin/lms`), filtering out embedding-only models and returning variant, display name, parameter count, quantization, and size in GB.
+  - Falls back to scanning `~/.lmstudio/models` and `~/.cache/lm-studio/models` for `.safetensors` / `.gguf` files if `lms` CLI is not installed.
+  - Probes the running server at `LOCAL_AI_URL` (`http://localhost:1234/v1/models`) to mark models as `loaded`.
+  - **One-Click Load in LM Studio**: Calls `lms server start` and `lms load <model_id> -y`, then sets `active_provider` to `local_openai` and saves the selected model.
+- **Ollama**:
+  - Scans local manifests under `~/.ollama/models/manifests/registry.ollama.ai/library`.
+  - Probes the running Ollama server at `OLLAMA_HOST` (`http://localhost:11434/api/tags`) to mark models as `running`.
+- **Proxy Bypass for Localhost**: All requests to `localhost`, `127.0.0.1`, and `[::1]` automatically bypass system HTTP/HTTPS proxies so corporate proxy settings do not break local LLM calls.
+
+### 8. AI Studio, Vision, Git-Diff Synthesis & AI Assist
+
+- **5 Built-In Article Templates**:
+  | Template Key | Name | Outline |
+  | --- | --- | --- |
+  | `how-to` | How-To Guide | Overview / Goal, Prerequisites, Step-by-Step Instructions, Configuration / Code Example, Verification, Related Notes |
+  | `troubleshooting` | Troubleshooting & Runbook | Symptom / Error Message, Root Cause, Quick Workaround, Permanent Solution, Prevention & Monitoring |
+  | `adr` | Architecture Decision (ADR) | Status & Context, Decision Drivers, Considered Options, Chosen Decision, Consequences & Follow-ups |
+  | `api-reference` | API / CLI Reference | Overview, Authentication, Endpoints / Commands, Request & Response Examples, Error Handling |
+  | `onboarding` | Project Onboarding | Project Purpose, Architecture Overview, Local Setup, Running Tests, Common Workflows |
+- **From Markdown / Prompt / Vision Tab**:
+  - Drop or upload `.md`, `.mdx`, `.txt`, `.py`, `.ts`, `.js`, `.go`, `.json`, `.yaml`, `.yml`, or `.rst` files (source capped at 18,000 chars sent to LLM).
+  - Attach a screenshot or diagram image (**Vision-to-Article**) — automatically formatted for Ollama (`images`), OpenAI / LM Studio / OpenRouter (`image_url`), Anthropic (`image.source`), and Gemini (`inlineData`).
+  - Streams live tokens over **Server-Sent Events (SSE)** (`POST /api/ai/generate/stream`) before parsing the structured JSON article (`title`, `folder`, `tags`, `callout`, `body`) and saving it with frontmatter and an `AI Generated` activity event.
+- **From Git Diff / Commits Tab (`from-git`)**:
+  - Runs `git log --oneline -n 15 <range>` and `git diff --stat --patch <range>` (falls back to latest commits if the repo has fewer commits than `<range>`).
+  - Sends commit summary + up to 14,000 chars of diff to synthesize an ADR, changelog, or troubleshooting guide.
+- **One-Click AI Assist Transforms** (inside any article's `✨ AI Assist ⌄` menu):
+  - `polish`: Improve clarity, structure, headings, and formatting while preserving technical details and code.
+  - `troubleshooting`: Append a practical **Troubleshooting & Common Pitfalls** section.
+  - `faq`: Append a concise **Frequently Asked Questions** section.
+  - `summarize`: Prepend a `> [!TIP]` **TL;DR** callout while keeping the body intact.
+  - Each transform automatically saves a new revision and records a unified diff in the article's Activity Timeline.
+- **Deterministic Offline Synthesizer (`--provider offline`)**:
+  - Requires zero LLM, zero internet, and zero API keys.
+  - Extracts titles from H1/first line/filename, infers technical tags from fenced code languages and keywords (`docker`, `kubernetes`, `git`, `python`, `typescript`, `react`, `postgres`, `ollama`, `api`, `auth`, `ci-cd`), structures template sections, and handles all AI Assist actions and Ask KB summaries deterministically.
+
+### 9. Ask KB (RAG Q&A with Citations)
+
+- Retrieves the top 5 matching articles via `hybrid_search()`.
+- Clips each article body to 3,500 characters and instructs the configured AI model to answer **strictly from KB context** with inline article ID citations like `[ENG-A-101]`.
+- Streams token deltas in real time over SSE (`POST /api/ai/ask/stream`).
+- Displays clickable citation pills below the answer that jump straight to the referenced articles.
+- In `offline` mode, returns formatted excerpts of the top 3 matching articles.
+
+### 10. Project & Documentation Importer
+
+- Recursively scans any local directory (via Web UI or `dev-kb import`) while skipping noisy directories (`.git`, `node_modules`, `__pycache__`, `.venv`, `venv`, `dist`, `build`, `.next`, `.devkb`, `target`, `.idea`, `.vscode`, and hidden folders) and files larger than 512 KB.
+- Supports documentation files (`.md`, `.mdx`, `.txt`, `.rst`) and optionally source/config files (`.py`, `.ts`, `.tsx`, `.js`, `.jsx`, `.go`, `.rs`, `.java`, `.kt`, `.yaml`, `.yml`, `.toml`, `.json`).
+- **Direct Import Mode**: Preserves folder structure, strips leading H1 as the article title, tags articles `["imported", "<ext>"]`.
+- **AI Synthesis Mode (`--ai` / `use_ai: true`)**: Converts each file into a structured KB entry using the chosen template and AI provider (capped at 80 files per scan).
+
+### 11. Git Sync & Read-Only Hosting Mode
+
+- **Built-in Git Sync**: Detects whether your KB directory lives inside a Git repository (`git rev-parse --show-toplevel` and `git status --porcelain .`). Shows a live badge with uncommitted file count in the navigation rail and lets you inspect changed files and run `git add . && git commit -m "<message>"` from the UI.
+- **Read-Only Mode (`--readonly`)**:
+  - Hides editing, creation, AI Studio, Import, Providers, New Project, and Git Sync controls in the UI, displaying a **Read-Only** badge.
+  - Enforced server-side: returns `403 Forbidden` on all mutating endpoints (and on `save: true` AI generation requests) while still allowing browsing, search, Ask KB, exporting, and non-saving AI previews.
+  - Also supported in the MCP server (`dev-kb mcp --readonly`), removing `create_article` and `update_article` from `tools/list` and blocking calls to them.
+
+### 12. Built-In MCP Server (`dev-kb mcp`)
+
+- Zero-dependency **Model Context Protocol (MCP)** server over **line-delimited JSON-RPC 2.0 `stdin`/`stdout`** (`protocolVersion: "2024-11-05"`).
+- Lets coding agents (Claude Code, Cursor, Antigravity, etc.) search, read, list, create, update, and ask questions against your Knowledge Base.
+- Exposed tools: `search_kb`, `read_article`, `list_articles`, `create_article`, `update_article`, `ask_kb` (see [API.md](API.md#mcp-model-context-protocol-stdio-api) for exact schemas and payloads).
+
+### 13. Export & Multi-Page Static Site Generator
+
+- **Single-File HTML Bundle** (`dev-kb export --format html` or `GET /api/export?format=html`): Self-contained dark-themed HTML file with sticky sidebar navigation and all articles.
+- **JSON Export** (`dev-kb export --format json` or `GET /api/export?format=json`): Full structured export including metadata and Markdown bodies.
+- **Multi-Page Static Site Generator** (`dev-kb build-site --out ./dist-docs`):
+  - Generates `index.html` with article cards, `articles/<ID>.html` for every article, `style.css`, client-side live filter input, `search-index.json`, and copies all attachments under `attachments/<ID>/`.
+  - Ready to deploy directly to GitHub Pages, Netlify, Cloudflare Pages, or S3.
 
 ---
 
@@ -86,9 +233,50 @@ pip install -e .
 dev-kb serve --port 4173
 ```
 
+### 3. Optional: Connect a Local AI Model
+
+- **LM Studio**: Download any model in LM Studio. DevKB discovers it automatically in **AI Providers** and **AI Studio** — click **Load in LM Studio** to start the local server and load it in one click.
+- **Ollama**:
+  ```bash
+  ollama serve
+  ollama pull llama3.2
+  ```
+- **Check connectivity**:
+  ```bash
+  ./dev-kb doctor
+  ./dev-kb models
+  ```
+
 ---
 
 ## CLI Reference
+
+### Global Flags
+
+| Flag | Description |
+| --- | --- |
+| `--version` | Show version (`dev-kb 0.1.0`) and exit |
+| `--kb <path>` | Path to Knowledge Base directory (defaults to `./kb`, or `./.devkb-store` if `./kb` does not exist and `./.devkb-store` exists) |
+
+### Subcommands
+
+| Command | Arguments & Flags | Description |
+| --- | --- | --- |
+| `init` | `--project <name>` (default: `"Engineering Playbook"`), `--author <name>` | Initialize `.devkb/`, `projects/`, and an initial project space |
+| `serve` | `--host <host>` (default: `127.0.0.1`), `--port <port>` (default: `4173`), `--verbose`, `--readonly` | Launch the Web Studio & REST/SSE API server |
+| `generate` | `--file/-f <path>`, `--desc/-d <text>`, `--project <name>`, `--folder <path>`, `--template <how-to\|troubleshooting\|adr\|api-reference\|onboarding>`, `--provider <name>`, `--model <name>`, `--api-key <key>`, `--dry-run` | Generate a structured KB article from a file and/or description |
+| `import` | `<directory>`, `--project <name>` (default: `"Imported Docs"`), `--folder <path>`, `--ai`, `--provider <name>`, `--model <name>` | Scan a project directory and import docs (or synthesize with AI via `--ai`) |
+| `list` | `--project <slug>`, `--json` | List articles (human-readable or JSON) |
+| `search` | `<query>`, `--project <slug>` | Run hybrid keyword + semantic search |
+| `ask` | `<question>`, `--provider <name>`, `--model <name>`, `--api-key <key>` | Ask a natural-language question with cited KB sources |
+| `export` | `--format <html\|json>` (default: `html`), `--project <slug>`, `--out <file>` (required) | Export standalone HTML bundle or JSON file |
+| `build-site` | `--out <dir>` (required), `--project <slug>` | Build a deployable multi-page static docs site with `search-index.json` |
+| `from-git` | `[directory]` (default: `.`), `--range <rev_range>` (default: `HEAD~5..HEAD`), `--project <name>`, `--folder <path>` (default: `"Changelog & Decisions"`), `--template <key>` (default: `adr`), `--provider <name>`, `--model <name>`, `--dry-run` | Synthesize a KB article from recent Git commits and diffs |
+| `doctor` | `--provider <name>` | Probe configured AI providers, endpoints, and installed local models |
+| `models` | `--json` | List installed and running local AI models (LM Studio & Ollama) |
+| `mcp` | `--readonly` | Start the MCP JSON-RPC 2.0 stdio server for coding agents |
+
+### Common CLI Examples
 
 ```bash
 # Initialize a Knowledge Base workspace in any repository
@@ -96,14 +284,16 @@ dev-kb serve --port 4173
 
 # List locally installed AI models (LM Studio & Ollama)
 ./dev-kb models
+./dev-kb models --json
 
 # Check AI provider connectivity & endpoints
 ./dev-kb doctor
+./dev-kb doctor --provider local_openai
 
 # Generate a KB entry from a Markdown file using a local model
 ./dev-kb generate --file ./README.md --project "My Service" --provider local_openai --model qwen/qwen3.8-27b
 
-# Generate from a description using a Cloud API key
+# Generate from a description using a Cloud API key (or preview with --dry-run)
 OPENAI_API_KEY="sk-..." ./dev-kb generate \
   --desc "How to rotate JWT signing keys with zero downtime" \
   --template how-to \
@@ -114,14 +304,15 @@ OPENAI_API_KEY="sk-..." ./dev-kb generate \
 ./dev-kb import /path/to/repo/docs --project "Service Docs" --ai
 
 # List & search articles
-./dev-kb list
+./dev-kb list --json
 ./dev-kb search "non-modal commit"
 
 # Ask a question across your Knowledge Base
 ./dev-kb ask "How do I configure non-modal commit to behave like modal?"
 
-# Export standalone HTML documentation or build a multi-page static docs site
+# Export standalone HTML/JSON or build a multi-page static docs site
 ./dev-kb export --format html --out ./devkb-docs.html
+./dev-kb export --format json --out ./devkb-docs.json
 ./dev-kb build-site --out ./dist-docs
 
 # Generate an ADR / changelog article from recent Git commits
@@ -130,23 +321,127 @@ OPENAI_API_KEY="sk-..." ./dev-kb generate \
 # Run in read-only mode for team browsing, or expose MCP tools to coding agents
 ./dev-kb serve --readonly
 ./dev-kb mcp
+./dev-kb mcp --readonly
 ```
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Context | Action |
+| --- | --- | --- |
+| `Cmd/Ctrl + K` | Global | Focus Hybrid Search & `>` Command Palette |
+| `↑` / `↓` | Search / Command Palette | Navigate results or commands |
+| `Enter` | Search / Command Palette | Open selected article or execute command |
+| `E` | Reader View (not typing, not read-only) | Enter Split-Pane Editor for active article |
+| `Cmd/Ctrl + S` | Split-Pane Editor | Save article changes |
+| `Tab` | Split-Pane Editor | Insert two spaces |
+| `Cmd/Ctrl + V` | Split-Pane Editor (image in clipboard) | Upload screenshot as attachment & insert Markdown image embed |
+| `Esc` | Global | Close modal or dismiss search dropdown |
+
+---
+
+## Markdown Syntax Extensions
+
+````markdown
+> [!NOTE]
+> Informational note banner (also supports TIP, WARNING, IMPORTANT, CAUTION, INFO, DEPRECATED).
+
+Link to another article: [[ENG-A-4330]] or [[ENG-A-4330|Custom Link Label]]
+
+- [x] Completed checklist item
+- [ ] Open checklist item
+
+```mermaid
+flowchart LR
+  A["Source"] --> B["DevKB AI"]
+  B --> C["Markdown Article"]
+```
+````
 
 ---
 
 ## AI Providers & Environment Variables
 
-| Provider | Default Endpoint / Env Variable | Notes |
-| --- | --- | --- |
-| **LM Studio / Local OpenAI** | `LOCAL_AI_URL=http://localhost:1234/v1` | Auto-discovers installed models via `lms` & model folders; works with LM Studio, llama.cpp, vLLM, Jan |
-| **Ollama (Local)** | `OLLAMA_HOST=http://localhost:11434` | Auto-discovers running & pulled Ollama models |
-| **OpenAI** | `OPENAI_API_KEY` | `gpt-4o-mini`, `gpt-4o`, `gpt-4.1`, `o3-mini` |
-| **Anthropic Claude** | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514`, `claude-3-5-haiku-latest` |
-| **Google Gemini** | `GEMINI_API_KEY` | `gemini-2.5-flash`, `gemini-2.5-pro` |
-| **OpenRouter** | `OPENROUTER_API_KEY` | Any OpenRouter-hosted model |
-| **Offline Synthesizer** | Built-in (`--provider offline`) | Works 100% offline with zero LLM required |
+| Provider Key | Default Base URL | Env Variable (API Key) | Default Model |
+| --- | --- | --- | --- |
+| `ollama` | `http://localhost:11434` (`OLLAMA_HOST`) | Not required | `llama3.2` |
+| `local_openai` | `http://localhost:1234/v1` (`LOCAL_AI_URL`) | `LOCAL_AI_API_KEY` (optional) | `local-model` |
+| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `gpt-4o-mini` |
+| `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
+| `gemini` | `https://generativelanguage.googleapis.com` | `GEMINI_API_KEY` | `gemini-2.5-flash` |
+| `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `openai/gpt-4o-mini` |
+| `offline` | `local-synthesizer` | Not required | `devkb-offline-synthesizer` |
 
-> **Security Note:** API keys saved in the Web UI are stored in `kb/.devkb/secrets.json`, which is ignored by `.gitignore` and masked in all API/UI responses.
+### API Key Resolution Order
+
+1. **Inline per-request key** (`--api-key` CLI flag or `api_key` in REST request body)
+2. **Saved key** in `kb/.devkb/secrets.json` (gitignored, written when saving keys in the UI or via `POST /api/providers`)
+3. **Environment variable** listed above
+
+> **Security Note:** Saved keys are never committed to Git (`.devkb/secrets.json` and `.devkb/embeddings.json` are in `.gitignore`) and are masked in all API and UI responses (e.g. `sk-s••••••••9999`).
+
+---
+
+## Storage Layout & Frontmatter Schema
+
+```text
+kb/
+├── .devkb/
+│   ├── config.json         # Workspace settings & AI provider URLs/models (safe to commit)
+│   ├── activity.json       # Revision diffs, activity events, and comments
+│   ├── secrets.json        # Saved Cloud AI API keys (GITIGNORED)
+│   └── embeddings.json     # Cached semantic search vectors (GITIGNORED)
+└── projects/
+    └── <project-slug>/
+        ├── project.json    # Project name, slug, ID prefix, description, created_at
+        ├── articles/
+        │   └── <ID>--<slug>.md
+        └── attachments/
+            └── <ID>/
+                └── <filename>
+```
+
+Example article frontmatter:
+
+```yaml
+---
+id: "ENG-A-101"
+title: "Zero-Downtime Database Migrations Checklist"
+project: "Engineering Playbook"
+project_slug: "engineering-playbook"
+folder: "Operations/Database"
+author: "Developer"
+updated_by: "Developer"
+created_at: "2026-12-03T18:39:23Z"
+updated_at: "2026-12-03T18:39:23Z"
+status: "published"
+visibility: "Visible to article readers"
+tags: ["postgres", "migrations", "runbook"]
+callout: {"type": "warning", "text": "Always test migrations on a staging snapshot first."}
+source: "ai:ollama:llama3.2"
+order: 100
+---
+```
+
+---
+
+## Configuring MCP in Coding Agents
+
+Add DevKB as a stdio MCP server in Claude Code, Cursor, or any MCP-compatible client:
+
+```json
+{
+  "mcpServers": {
+    "dev-kb": {
+      "command": "/path/to/dev-knowledge-base/dev-kb",
+      "args": ["--kb", "/path/to/dev-knowledge-base/kb", "mcp"]
+    }
+  }
+}
+```
+
+Use `"mcp", "--readonly"` to restrict agents to read-only tools (`search_kb`, `read_article`, `list_articles`, `ask_kb`).
 
 ---
 
@@ -156,16 +451,23 @@ OPENAI_API_KEY="sk-..." ./dev-kb generate \
 dev-knowledge-base/
 ├── dev-kb                  # Executable CLI entrypoint
 ├── pyproject.toml          # Packaging & `dev-kb` console script
+├── README.md               # Main overview, features, CLI & usage guide
+├── API.md                  # Full REST, SSE, MCP & upstream AI provider API reference
+├── FAQ.md                  # Comprehensive Frequently Asked Questions & answers
+├── CONTRIBUTING.md         # Contribution guide & architecture notes
+├── CODE_OF_CONDUCT.md      # Community code of conduct
+├── LICENSE                 # MIT License
 ├── devkb/
-│   ├── cli.py              # CLI commands (serve, init, generate, import, ask, models, doctor, export, build-site, from-git, mcp)
-│   ├── store.py            # Git-friendly Markdown + frontmatter store, tree, backlinks, attachments, diffs, static site builder
-│   ├── ai.py               # Local model discovery, SSE streaming, vision, hybrid embeddings, git-diff AI, cloud providers
-│   ├── importer.py         # Repository & Markdown scanner/importer
-│   ├── mcp.py              # Model Context Protocol (MCP) stdio server
-│   ├── server.py           # REST API + SSE streaming + static SPA server
+│   ├── __init__.py         # Package version (__version__ = "0.1.0")
+│   ├── cli.py              # CLI commands (init, serve, generate, import, import-openapi, import-url, capture, check-drift, verify, list, search, ask, export, doctor, models, build-site, from-git, mcp)
+│   ├── store.py            # Markdown + frontmatter store, tree, backlinks, freshness, Knowledge Graph, dkl locker:// keys, attachments, diffs, git init/commit/push, rich static site builder
+│   ├── ai.py               # Local model discovery, SSE streaming, vision, chunked multi-provider embeddings, drift detector, error log capture, git-diff AI, transforms & cloud providers
+│   ├── importer.py         # Repository, OpenAPI/Swagger & GitHub/web URL importer
+│   ├── mcp.py              # Zero-dependency MCP JSON-RPC 2.0 stdio server (search, read, create, update, ask, check_drift, verify_article, capture_error)
+│   ├── server.py           # Pure-stdlib ThreadingHTTPServer REST/SSE API & static SPA server
 │   └── static/             # Zero-build frontend (index.html, styles.css, markdown.js, app.js)
 ├── kb/                     # Default Knowledge Base workspace with starter articles
-└── tests/                  # Unit & integration tests
+└── tests/                  # Unit & integration tests (test_ai.py, test_mcp.py, test_server.py, test_store.py)
 ```
 
 ---
@@ -180,12 +482,18 @@ python3 -m unittest discover -s tests -v
 
 ## Implemented & Upcoming
 
-- [x] Git commit/sync integration directly from the UI (`git add/commit` KB changes)
-- [x] Hybrid semantic search using local embeddings (LM Studio `nomic-embed-text` + local vector fallback)
-- [x] Live Mermaid diagram rendering (`flowchart` / `sequenceDiagram`) & `[[ID]]` backlinks
-- [x] Built-in MCP stdio server (`./dev-kb mcp`) & SSE token streaming
-- [x] Read-only serve mode (`--readonly`) & multi-page static site builder (`./dev-kb build-site`)
-- [ ] PyPI / Homebrew package publishing (`pipx install dev-kb`)
+- [x] YouTrack-inspired 3-pane Web Studio with Light/Dark theme toggle, folder overviews, tree drag-and-drop & keyboard navigation
+- [x] Rich Markdown renderer with callouts, Mermaid diagrams (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`), syntax highlighting, `[[ID]]` backlinks & print/PDF CSS
+- [x] Split-pane live Markdown editor with formatting toolbar & clipboard screenshot paste
+- [x] Attachments gallery, lightbox modal (with inline text/JSON/YAML/log preview) & activity/revision history with unified line diffs
+- [x] Verification freshness badges (`✓ Verify`), Code-to-Docs Drift Detector (`./dev-kb check-drift`) & Interactive Knowledge Graph
+- [x] Local AI auto-discovery (LM Studio & Ollama), one-click LM Studio loading & SSE token streaming
+- [x] Vision-to-Article, Git-diff ADR synthesis (`from-git`), Terminal Error/Log Capture (`capture`), OpenAPI/Swagger & GitHub URL importers
+- [x] Chunked multi-provider semantic search (`embeddings.json` with LM Studio / Ollama embeddings + deterministic fallback)
+- [x] OS Keychain `locker://` secret resolution via Dev Keys Locker (`dkl`)
+- [x] Git init / remote / commit / push directly from the UI
+- [x] Built-in MCP stdio server (`./dev-kb mcp` & `--readonly`) with one-click MCP JSON setup in UI
+- [x] Read-only serve mode (`--readonly`), rich multi-page static site builder (`./dev-kb build-site`) & GitHub Pages / PyPI release workflows
 - [ ] Dedicated VS Code & JetBrains companion extensions
 
 ---

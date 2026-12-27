@@ -27,11 +27,12 @@ DevKB intentionally has **zero external runtime dependencies** and runs on **Pyt
 
 ## Project Architecture & Where to Contribute
 
-- **`devkb/store.py`**: Markdown + YAML frontmatter persistence, hierarchical tree generation, attachments, unified diff revision tracking, and HTML/JSON export.
-- **`devkb/ai.py`**: Local model auto-discovery (`LM Studio`, `Ollama`), provider integrations (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`), article templates, AI Assist transforms, and Ask-KB RAG Q&A.
+- **`devkb/store.py`**: Markdown + YAML frontmatter persistence, hierarchical tree generation, `[[ID]]` backlinks, folder overviews, attachments, unified diff revision tracking, comments, Git helpers (`git_status` / `git_commit`), HTML/JSON export, and multi-page static site builder.
+- **`devkb/ai.py`**: Local model auto-discovery (`LM Studio`, `Ollama`), one-click LM Studio loading, provider integrations (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`, `Offline`), SSE streaming, vision attachment encoding, Git-diff synthesis, article templates, AI Assist transforms, hybrid semantic search embeddings, and Ask-KB RAG Q&A.
 - **`devkb/importer.py`**: Repository scanning and bulk Markdown/code ingestion.
-- **`devkb/server.py`**: Pure-stdlib `ThreadingHTTPServer` REST endpoints and static asset serving.
-- **`devkb/cli.py`**: Command-line subcommands (`serve`, `init`, `generate`, `import`, `list`, `search`, `ask`, `models`, `doctor`, `export`).
+- **`devkb/mcp.py`**: Zero-dependency Model Context Protocol (MCP) JSON-RPC 2.0 stdio server.
+- **`devkb/server.py`**: Pure-stdlib `ThreadingHTTPServer` REST & SSE streaming endpoints, read-only enforcement, and static SPA asset serving.
+- **`devkb/cli.py`**: Command-line subcommands (`init`, `serve`, `generate`, `import`, `list`, `search`, `ask`, `export`, `doctor`, `models`, `build-site`, `from-git`, `mcp`).
 - **`devkb/static/`**: Vanilla ES6 modules (`app.js`, `markdown.js`) and theme variables (`styles.css`).
 
 ---
@@ -63,5 +64,5 @@ DevKB intentionally has **zero external runtime dependencies** and runs on **Pyt
 
 - [ ] All tests pass (`python3 -m unittest discover -s tests -v`)
 - [ ] UI changes verified in both Dark and Light themes
-- [ ] New CLI flags or API endpoints documented in `README.md`
+- [ ] New CLI flags or API endpoints documented in `README.md` and `API.md` (and update `FAQ.md` if relevant)
 - [ ] Commits are focused and clearly described

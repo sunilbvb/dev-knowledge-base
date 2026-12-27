@@ -26,4 +26,5 @@ jobs:
           ./dev-kb list
           ./dev-kb search commit
           ./dev-kb models
+          ./dev-kb check-drift
           ./dev-kb build-site --out /tmp/devkb-site-ci

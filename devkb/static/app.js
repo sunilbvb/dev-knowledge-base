@@ -187,9 +187,11 @@ function applyReadonlyAndGit() {
   document.getElementById("btnOpenAiStudio")?.classList.toggle("hidden", ro);
   document.querySelector('[data-nav="ai-studio"]')?.classList.toggle("hidden", ro);
   document.querySelector('[data-nav="import-project"]')?.classList.toggle("hidden", ro);
+  document.querySelector('[data-nav="templates"]')?.classList.toggle("hidden", ro);
   document.querySelector('[data-nav="providers"]')?.classList.toggle("hidden", ro);
   document.querySelector('[data-nav="new-project"]')?.classList.toggle("hidden", ro);
-  document.getElementById("navGitSync")?.classList.toggle("hidden", ro || !state.git?.is_git);
+  document.querySelector('[data-nav="build-site"]')?.classList.toggle("hidden", ro);
+  document.getElementById("navGitSync")?.classList.toggle("hidden", ro);
 
   const badge = document.getElementById("gitBadge");
   if (badge && state.git?.is_git) {
@@ -247,7 +249,7 @@ function renderTree() {
       const childrenHtml = isOpen ? (node.children || []).map((c) => renderNode(c, depth + 1)).join("") : "";
       return `
         <div class="tree-node">
-          <div class="tree-row" data-toggle-node="${escapeHtml(node.id)}" style="padding-left:${indent}px">
+          <div class="tree-row" data-toggle-node="${escapeHtml(node.id)}" data-drop-project="${escapeHtml(projSlug)}" data-drop-folder="${escapeHtml(folderPath)}" style="padding-left:${indent}px">
             <span class="tree-chevron ${isOpen ? "open" : ""}">›</span>
             ${icon}
             <span class="tree-label ${isProject ? "tree-project-label" : ""}">${escapeHtml(node.name)}</span>
@@ -260,7 +262,7 @@ function renderTree() {
 
     const isActive = state.activeArticle && state.activeArticle.id === node.id;
     return `
-      <div class="tree-row ${isActive ? "active" : ""}" data-select-article="${escapeHtml(node.id)}" style="padding-left:${indent + 14}px">
+      <div class="tree-row ${isActive ? "active" : ""}" tabindex="0" draggable="${state.readonly ? "false" : "true"}" data-select-article="${escapeHtml(node.id)}" style="padding-left:${indent + 14}px">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;opacity:0.75"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
         <span class="tree-label" title="${escapeHtml(node.name)}">${escapeHtml(node.name)}</span>
       </div>
@@ -486,6 +488,14 @@ function renderReaderView() {
     `
     : "";
 
+  const verStatus = art.verification_status || "unverified";
+  const verLabel =
+    verStatus === "fresh"
+      ? `✓ Verified ${art.days_since_verified === 0 ? "today" : `${art.days_since_verified}d ago`}`
+      : verStatus === "due"
+      ? `⚠ Review overdue (${art.days_since_verified}d)`
+      : "Unverified";
+
   container.innerHTML = `
     <div class="article-meta-bar">
       <div class="meta-authors">
@@ -494,6 +504,8 @@ function renderReaderView() {
         <span>• ${readMins} min read</span>
       </div>
       <div class="meta-right">
+        <span class="freshness-pill ${escapeHtml(verStatus)}" title="Review cycle: ${escapeHtml(art.review_days || 90)} days">${escapeHtml(verLabel)}</span>
+        ${state.readonly ? "" : `<button type="button" class="btn btn-sm" id="btnVerifyArticle" title="Mark article verified up-to-date">✓ Verify</button>`}
         <span class="visibility-pill ${art.status === "draft" ? "draft" : ""}">👁 ${escapeHtml(art.status === "draft" ? "Draft" : art.visibility)}</span>
         ${state.readonly ? "" : `
           <div class="dropdown-wrap">
@@ -584,6 +596,11 @@ function renderReaderView() {
 }
 
 function bindReaderInteractions(art) {
+  document.getElementById("btnVerifyArticle")?.addEventListener("click", async () => {
+    await api(`/api/articles/${encodeURIComponent(art.id)}/verify`, { method: "POST", body: {} });
+    toast(`Verified ${art.id}`, "success");
+    await selectArticle(art.id);
+  });
   document.getElementById("btnEditArticle")?.addEventListener("click", startEditing);
   document.getElementById("btnToggleToc")?.addEventListener("click", () => {
     state.tocOpen = !state.tocOpen;
@@ -1045,6 +1062,7 @@ function openAiStudioModal() {
       <div class="modal-tabs">
         <button type="button" class="tab-pill active" data-studio-tab="doc">📄 From Markdown / Prompt / Vision</button>
         <button type="button" class="tab-pill" data-studio-tab="git">🔀 From Git Diff / Commits</button>
+        <button type="button" class="tab-pill" data-studio-tab="capture">🐛 Capture Error / Log</button>
       </div>
 
       <div class="provider-card">
@@ -1133,6 +1151,19 @@ function openAiStudioModal() {
         </p>
       </div>
 
+      <!-- Tab 3: Capture Error / Log -->
+      <div id="studioTabCapture" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <label class="field-label">Command Executed (optional)</label>
+          <input id="aiCapCmd" class="input-control" placeholder="e.g. pytest tests/ or docker compose up" />
+        </div>
+        <div>
+          <label class="field-label">Terminal Error / Stack Trace / Log Output</label>
+          <textarea id="aiCapLog" class="textarea-control" rows="6" placeholder="Paste failing stderr or stack trace here — DevKB will check existing runbooks and draft a Troubleshooting article..."></textarea>
+        </div>
+        <div id="aiCapMatches" style="font-size:12px;color:var(--text-secondary);"></div>
+      </div>
+
       <div id="aiStreamWrap" class="hidden">
         <label class="field-label">Live AI Output Stream</label>
         <div id="aiStreamBox" class="stream-box"></div>
@@ -1154,6 +1185,7 @@ function openAiStudioModal() {
       document.querySelectorAll("[data-studio-tab]").forEach((b) => b.classList.toggle("active", b === btn));
       document.getElementById("studioTabDoc").classList.toggle("hidden", activeTab !== "doc");
       document.getElementById("studioTabGit").classList.toggle("hidden", activeTab !== "git");
+      document.getElementById("studioTabCapture").classList.toggle("hidden", activeTab !== "capture");
     });
   });
 
@@ -1234,6 +1266,35 @@ function openAiStudioModal() {
         closeModal();
         toast(`Created [${article.id}] from Git (${generated.provider_used}/${generated.model_used})`, "success");
         await loadBootstrap(article.id);
+      } catch (err) {
+        toast(err.message, "error");
+        btn.disabled = false;
+        btn.textContent = "✨ Generate & Save Article";
+      }
+      return;
+    }
+
+    if (activeTab === "capture") {
+      const logText = document.getElementById("aiCapLog").value.trim();
+      if (!logText) {
+        toast("Paste terminal error or log output first.", "error");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Diagnosing...";
+      try {
+        const res = await api("/api/ai/capture", {
+          method: "POST",
+          body: {
+            ...common,
+            log_text: logText,
+            command: document.getElementById("aiCapCmd").value.trim(),
+            folder: common.folder || "Troubleshooting",
+          },
+        });
+        closeModal();
+        toast(`Captured [${res.article.id}] Troubleshooting entry`, "success");
+        await loadBootstrap(res.article.id);
       } catch (err) {
         toast(err.message, "error");
         btn.disabled = false;
@@ -1415,31 +1476,79 @@ function openAskKbModal() {
 function openImportModal() {
   openModal(`
     <div class="modal-header">
-      <h3 class="modal-title">📂 Scan & Import Project Documentation</h3>
+      <h3 class="modal-title">📂 Import Docs, OpenAPI, or GitHub URL</h3>
       <button type="button" class="icon-btn" data-close-modal>✕</button>
     </div>
     <div class="modal-body">
-      <div class="form-grid-2">
-        <div>
-          <label class="field-label">Local Project / Docs Directory</label>
-          <input id="impDir" class="input-control" placeholder="/path/to/my-repo or ./docs" />
+      <div class="modal-tabs">
+        <button type="button" class="tab-pill active" data-imp-tab="dir">📁 Local Repo / Docs</button>
+        <button type="button" class="tab-pill" data-imp-tab="openapi">📜 OpenAPI / Swagger</button>
+        <button type="button" class="tab-pill" data-imp-tab="url">🌐 GitHub / Web URL</button>
+      </div>
+
+      <div id="impTabDir" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">Local Project / Docs Directory</label>
+            <input id="impDir" class="input-control" placeholder="/path/to/my-repo or ./docs" />
+          </div>
+          <div>
+            <label class="field-label">Target Project Space</label>
+            <input id="impProj" class="input-control" value="Imported Docs" />
+          </div>
         </div>
-        <div>
-          <label class="field-label">Target Project Space</label>
-          <input id="impProj" class="input-control" value="Imported Docs" />
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+            <input type="checkbox" id="impIncludeCode" /> Include code/config files (.py, .ts, .go, .yaml)
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+            <input type="checkbox" id="impUseAi" /> Synthesize KB articles with AI
+          </label>
+          <button type="button" class="btn btn-sm" id="btnScanDir">Scan Directory</button>
+        </div>
+        <div id="impFilesList" style="max-height:240px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:8px;padding:10px;background:var(--bg-input);font-size:12.5px;color:var(--text-muted);">
+          Enter a directory path and click <strong>Scan Directory</strong>.
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:14px;">
+
+      <div id="impTabOpenapi" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">Target Project Space</label>
+            <input id="oapiProj" class="input-control" value="API Reference" />
+          </div>
+          <div>
+            <label class="field-label">Folder Path</label>
+            <input id="oapiFolder" class="input-control" value="API Reference" />
+          </div>
+        </div>
+        <div>
+          <label class="field-label">OpenAPI / Swagger File Path OR Paste JSON / YAML</label>
+          <textarea id="oapiSpec" class="textarea-control" rows="6" placeholder="/path/to/openapi.json OR paste OpenAPI JSON/YAML here..."></textarea>
+        </div>
         <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
-          <input type="checkbox" id="impIncludeCode" /> Include code/config files (.py, .ts, .go, .yaml)
+          <input type="checkbox" id="oapiUseAi" /> Enhance descriptions & examples with AI
         </label>
-        <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
-          <input type="checkbox" id="impUseAi" /> Synthesize KB articles with AI
-        </label>
-        <button type="button" class="btn btn-sm" id="btnScanDir">Scan Directory</button>
       </div>
-      <div id="impFilesList" style="max-height:260px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:8px;padding:10px;background:var(--bg-input);font-size:12.5px;color:var(--text-muted);">
-        Enter a directory path and click <strong>Scan Directory</strong>.
+
+      <div id="impTabUrl" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <label class="field-label">GitHub Issue / PR, Raw File, or Web Docs URL</label>
+          <input id="urlImpHref" class="input-control" placeholder="https://github.com/owner/repo/issues/123 or https://..." />
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">Target Project Space</label>
+            <input id="urlImpProj" class="input-control" value="Imported Docs" />
+          </div>
+          <div>
+            <label class="field-label">Folder Path</label>
+            <input id="urlImpFolder" class="input-control" value="External References" />
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+          <input type="checkbox" id="urlImpAi" checked /> Structure into clean KB article with AI
+        </label>
       </div>
     </div>
     <div class="modal-footer">
@@ -1448,7 +1557,20 @@ function openImportModal() {
     </div>
   `);
 
-  let scannedFiles = [];
+  let impMode = "dir";
+  const runBtn = document.getElementById("btnRunImport");
+  document.querySelectorAll("[data-imp-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      impMode = btn.dataset.impTab;
+      document.querySelectorAll("[data-imp-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+      document.getElementById("impTabDir").classList.toggle("hidden", impMode !== "dir");
+      document.getElementById("impTabOpenapi").classList.toggle("hidden", impMode !== "openapi");
+      document.getElementById("impTabUrl").classList.toggle("hidden", impMode !== "url");
+      runBtn.disabled = impMode === "dir" && !document.querySelectorAll(".imp-file-cb:checked").length;
+      runBtn.textContent = impMode === "dir" ? "Import Selected" : impMode === "openapi" ? "Import OpenAPI Spec" : "Import URL";
+    });
+  });
+
   document.getElementById("btnScanDir").addEventListener("click", async () => {
     const dir = document.getElementById("impDir").value.trim();
     if (!dir) return;
@@ -1457,7 +1579,6 @@ function openImportModal() {
         method: "POST",
         body: { directory: dir, include_code: document.getElementById("impIncludeCode").checked },
       });
-      scannedFiles = files;
       const box = document.getElementById("impFilesList");
       if (!files.length) {
         box.textContent = "No matching documentation files found.";
@@ -1465,7 +1586,7 @@ function openImportModal() {
       }
       box.innerHTML = files
         .map(
-          (f, i) => `
+          (f) => `
           <label style="display:flex;align-items:center;gap:8px;padding:4px 0;color:var(--text-primary);cursor:pointer;">
             <input type="checkbox" class="imp-file-cb" value="${escapeHtml(f.path)}" checked />
             <code>${escapeHtml(f.rel_path)}</code>
@@ -1473,19 +1594,48 @@ function openImportModal() {
           </label>`
         )
         .join("");
-      document.getElementById("btnRunImport").disabled = false;
+      runBtn.disabled = false;
     } catch (err) {
       toast(err.message, "error");
     }
   });
 
-  document.getElementById("btnRunImport").addEventListener("click", async () => {
-    const btn = document.getElementById("btnRunImport");
-    const selected = [...document.querySelectorAll(".imp-file-cb:checked")].map((c) => c.value);
-    if (!selected.length) return;
-    btn.disabled = true;
-    btn.textContent = "Importing...";
+  runBtn.addEventListener("click", async () => {
+    runBtn.disabled = true;
+    runBtn.textContent = "Importing...";
     try {
+      if (impMode === "openapi") {
+        const res = await api("/api/import/openapi", {
+          method: "POST",
+          body: {
+            spec: document.getElementById("oapiSpec").value,
+            project: document.getElementById("oapiProj").value.trim() || "API Reference",
+            folder: document.getElementById("oapiFolder").value.trim() || "API Reference",
+            use_ai: document.getElementById("oapiUseAi").checked,
+          },
+        });
+        closeModal();
+        toast(`Imported ${res.count} API Reference article(s)`, "success");
+        await loadBootstrap(res.created[0]?.id);
+        return;
+      }
+      if (impMode === "url") {
+        const res = await api("/api/import/url", {
+          method: "POST",
+          body: {
+            url: document.getElementById("urlImpHref").value.trim(),
+            project: document.getElementById("urlImpProj").value.trim() || "Imported Docs",
+            folder: document.getElementById("urlImpFolder").value.trim() || "External References",
+            use_ai: document.getElementById("urlImpAi").checked,
+          },
+        });
+        closeModal();
+        toast(`Imported [${res.article.id}]`, "success");
+        await loadBootstrap(res.article.id);
+        return;
+      }
+      const selected = [...document.querySelectorAll(".imp-file-cb:checked")].map((c) => c.value);
+      if (!selected.length) return;
       const res = await api("/api/import/run", {
         method: "POST",
         body: {
@@ -1500,8 +1650,8 @@ function openImportModal() {
       await loadBootstrap(res.created[0]?.id);
     } catch (err) {
       toast(err.message, "error");
-      btn.disabled = false;
-      btn.textContent = "Import Selected";
+      runBtn.disabled = false;
+      runBtn.textContent = "Import";
     }
   });
 }
@@ -1786,16 +1936,28 @@ function openNewProjectModal() {
   });
 }
 
-function openAttachmentModal(art, filename) {
+async function openAttachmentModal(art, filename) {
   const att = (art.attachments || []).find((a) => a.name === filename);
   if (!att) return;
+  const isTextPreview = !att.is_image && /\.(txt|md|json|ya?ml|log|py|js|ts|sh|toml|csv|xml|sql)$/i.test(att.name);
+  let bodyContent = `<div style="padding:30px;color:var(--text-secondary);">File size: ${formatBytes(att.size)} (${escapeHtml(att.mime)})</div>`;
+  if (att.is_image) {
+    bodyContent = `<img src="${escapeHtml(att.url)}" style="max-width:100%;max-height:58vh;border-radius:8px;border:1px solid var(--border-subtle);" />`;
+  } else if (isTextPreview) {
+    try {
+      const resp = await fetch(att.url);
+      const txt = (await resp.text()).slice(0, 24000);
+      bodyContent = `<pre class="stream-box" style="width:100%;max-height:55vh;margin:0;">${escapeHtml(txt)}</pre>`;
+    } catch (_) {}
+  }
+
   openModal(`
     <div class="modal-header">
       <h3 class="modal-title">📎 ${escapeHtml(att.name)}</h3>
       <button type="button" class="icon-btn" data-close-modal>✕</button>
     </div>
     <div class="modal-body" style="align-items:center;">
-      ${att.is_image ? `<img src="${escapeHtml(att.url)}" style="max-width:100%;max-height:58vh;border-radius:8px;border:1px solid var(--border-subtle);" />` : `<div style="padding:30px;color:var(--text-secondary);">File size: ${formatBytes(att.size)} (${escapeHtml(att.mime)})</div>`}
+      ${bodyContent}
     </div>
     <div class="modal-footer">
       ${state.readonly ? "" : `<button type="button" class="btn btn-danger" id="attDeleteBtn">Delete</button>`}
@@ -1821,20 +1983,34 @@ async function openGitSyncModal() {
   state.git = st;
   applyReadonlyAndGit();
   const changesHtml = (st.changes || []).length
-    ? `<pre class="stream-box" style="max-height:200px;">${escapeHtml(st.changes.join("\n"))}</pre>`
-    : `<div style="color:var(--text-secondary);font-size:13px;">Working tree for Knowledge Base is clean.</div>`;
+    ? `<pre class="stream-box" style="max-height:180px;">${escapeHtml(st.changes.join("\n"))}</pre>`
+    : `<div style="color:var(--text-secondary);font-size:13px;">${st.is_git ? "Working tree for Knowledge Base is clean." : "Not initialized as a Git repository yet."}</div>`;
 
   openModal(`
     <div class="modal-header">
-      <h3 class="modal-title">🔀 Git Sync & Commit</h3>
+      <h3 class="modal-title">🔀 Git Sync, Commit & Push</h3>
       <button type="button" class="icon-btn" data-close-modal>✕</button>
     </div>
     <div class="modal-body">
       <div style="font-size:12.5px;color:var(--text-secondary);">
-        Repository: <code>${escapeHtml(st.repo_root || "Not a Git repo")}</code>
+        Repository: <code>${escapeHtml(st.repo_root || "Not initialized")}</code>
+        ${st.branch ? ` • Branch: <code>${escapeHtml(st.branch)}</code>` : ""}
+        ${st.remote_url ? ` • Origin: <code>${escapeHtml(st.remote_url)}</code>` : ""}
       </div>
       ${changesHtml}
-      ${st.dirty ? `
+      ${!st.is_git || !st.remote_url ? `
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">Origin Remote URL (optional)</label>
+            <input id="gitRemoteUrl" class="input-control" placeholder="https://github.com/user/repo.git" value="${escapeHtml(st.remote_url || "")}" />
+          </div>
+          <div>
+            <label class="field-label">Default Branch</label>
+            <input id="gitBranchName" class="input-control" value="${escapeHtml(st.branch || "main")}" />
+          </div>
+        </div>
+      ` : ""}
+      ${st.is_git && st.dirty ? `
         <div>
           <label class="field-label">Commit Message</label>
           <input id="gitCommitMsg" class="input-control" value="docs(kb): update knowledge base entries" />
@@ -1843,16 +2019,44 @@ async function openGitSyncModal() {
     </div>
     <div class="modal-footer">
       <button type="button" class="btn" data-close-modal>Close</button>
-      ${st.dirty ? `<button type="button" class="btn btn-primary" id="btnGitCommitRun">Commit KB Changes</button>` : ""}
+      ${!st.is_git || !st.remote_url ? `<button type="button" class="btn" id="btnGitInitRun">${st.is_git ? "Save Remote" : "Initialize Git"}</button>` : ""}
+      ${st.is_git && st.dirty ? `<button type="button" class="btn btn-primary" id="btnGitCommitRun">Commit KB Changes</button>` : ""}
+      ${st.is_git && st.remote_url ? `<button type="button" class="btn btn-ai" id="btnGitPushRun">⬆ Push to Origin</button>` : ""}
     </div>
   `);
+
+  document.getElementById("btnGitInitRun")?.addEventListener("click", async () => {
+    try {
+      await api("/api/git/init", {
+        method: "POST",
+        body: {
+          remote_url: document.getElementById("gitRemoteUrl")?.value.trim() || "",
+          branch: document.getElementById("gitBranchName")?.value.trim() || "main",
+        },
+      });
+      toast("Git repository configured", "success");
+      await openGitSyncModal();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
 
   document.getElementById("btnGitCommitRun")?.addEventListener("click", async () => {
     const msg = document.getElementById("gitCommitMsg").value.trim();
     try {
       const res = await api("/api/git/commit", { method: "POST", body: { message: msg } });
-      closeModal();
       toast(res.committed ? `Committed: ${res.message}` : res.message, "success");
+      await openGitSyncModal();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  document.getElementById("btnGitPushRun")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/git/push", { method: "POST", body: {} });
+      closeModal();
+      toast(`Pushed ${res.branch} to ${res.remote}`, "success");
       await loadBootstrap(state.activeArticle?.id);
     } catch (err) {
       toast(err.message, "error");
@@ -1860,12 +2064,286 @@ async function openGitSyncModal() {
   });
 }
 
+async function openKnowledgeGraphModal() {
+  const q = state.selectedProject ? `?project=${encodeURIComponent(state.selectedProject)}` : "";
+  const graph = await api(`/api/graph${q}`);
+  const articles = (graph.nodes || []).filter((n) => n.type === "article");
+  const tags = (graph.nodes || []).filter((n) => n.type === "tag");
+
+  const width = 760;
+  const height = Math.max(420, Math.max(articles.length, tags.length) * 68 + 80);
+  const pos = new Map();
+  articles.forEach((n, i) => {
+    pos.set(n.id, { x: 165, y: 48 + i * ((height - 80) / Math.max(1, articles.length)) });
+  });
+  tags.forEach((n, i) => {
+    pos.set(n.id, { x: 585, y: 48 + i * ((height - 80) / Math.max(1, tags.length)) });
+  });
+
+  const edgeSvg = (graph.edges || []).map((e) => {
+    const a = pos.get(e.source);
+    const b = pos.get(e.target);
+    if (!a || !b) return "";
+    const isWiki = e.type === "wiki";
+    if (isWiki) {
+      const curveX = Math.max(30, a.x - 95);
+      return `<path d="M ${a.x - 75} ${a.y} Q ${curveX} ${(a.y + b.y) / 2} ${b.x - 75} ${b.y}" fill="none" stroke="var(--amber)" stroke-width="2" />`;
+    }
+    return `<line x1="${a.x + 85}" y1="${a.y}" x2="${b.x - 52}" y2="${b.y}" stroke="var(--border-strong)" stroke-width="1.2" stroke-dasharray="3,3" />`;
+  }).join("");
+
+  const artSvg = articles.map((n) => {
+    const p = pos.get(n.id);
+    const lbl = n.label.length > 22 ? `${n.label.slice(0, 20)}…` : n.label;
+    return `<g class="graph-node" data-graph-art="${escapeHtml(n.id)}" style="cursor:pointer;">
+      <rect x="${p.x - 85}" y="${p.y - 20}" width="170" height="40" rx="8" fill="var(--bg-surface)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="${p.x}" y="${p.y - 3}" text-anchor="middle" fill="var(--accent)" font-size="10" font-family="var(--font-mono)">${escapeHtml(n.id)}</text>
+      <text x="${p.x}" y="${p.y + 11}" text-anchor="middle" fill="var(--text-strong)" font-size="11" font-weight="600">${escapeHtml(lbl)}</text>
+    </g>`;
+  }).join("");
+
+  const tagSvg = tags.map((n) => {
+    const p = pos.get(n.id);
+    return `<g>
+      <rect x="${p.x - 52}" y="${p.y - 14}" width="104" height="28" rx="14" fill="var(--bg-elevated)" stroke="var(--green)" stroke-width="1.2"/>
+      <text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="var(--green)" font-size="11">${escapeHtml(n.label)}</text>
+    </g>`;
+  }).join("");
+
+  openModal(`
+    <div class="modal-header">
+      <h3 class="modal-title">🕸 Interactive Knowledge Graph (${articles.length} Articles • ${tags.length} Tags)</h3>
+      <button type="button" class="icon-btn" data-close-modal>✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="font-size:12px;color:var(--text-secondary);">
+        Blue boxes = Articles (click any article to open) • Amber curves = <code>[[ID]]</code> Wiki Links • Green pills = Tags
+      </div>
+      <div class="graph-canvas-wrap">
+        <svg viewBox="0 0 ${width} ${height}" width="100%">${edgeSvg}${artSvg}${tagSvg}</svg>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" data-close-modal>Close</button>
+    </div>
+  `);
+
+  document.querySelectorAll("[data-graph-art]").forEach((el) => {
+    el.addEventListener("click", () => {
+      closeModal();
+      selectArticle(el.dataset.graphArt);
+    });
+  });
+}
+
+async function openDriftAuditModal() {
+  const q = state.selectedProject ? `?project=${encodeURIComponent(state.selectedProject)}` : "";
+  const rep = await api(`/api/drift${q}`);
+  const rowsHtml = (rep.reports || []).map((r) => `
+    <div class="drift-row">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <div>
+          <span class="drift-badge ${escapeHtml(r.status)}">${escapeHtml(r.status)}</span>
+          <strong style="margin-left:8px;">[${escapeHtml(r.id)}] ${escapeHtml(r.title)}</strong>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn btn-sm" data-drift-open="${escapeHtml(r.id)}">Open</button>
+          ${!state.readonly && r.status !== "ok" ? `<button type="button" class="btn btn-sm btn-primary" data-drift-verify="${escapeHtml(r.id)}">✓ Verify</button>` : ""}
+        </div>
+      </div>
+      ${r.reasons.length ? `<ul style="margin:0;padding-left:18px;font-size:12px;color:var(--text-secondary);">${r.reasons.map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul>` : `<div style="font-size:12px;color:var(--text-muted);">Referenced files & verification look healthy.</div>`}
+    </div>
+  `).join("");
+
+  openModal(`
+    <div class="modal-header">
+      <h3 class="modal-title">🛡 Code-to-Docs Drift Audit (${rep.flagged_count}/${rep.total_articles} Flagged)</h3>
+      <button type="button" class="icon-btn" data-close-modal>✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="font-size:12px;color:var(--text-secondary);">Workspace checked: <code>${escapeHtml(rep.workspace)}</code></div>
+      ${rowsHtml || `<div style="color:var(--text-muted);">No articles to audit.</div>`}
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" data-close-modal>Close</button>
+    </div>
+  `);
+
+  document.querySelectorAll("[data-drift-open]").forEach((b) => {
+    b.addEventListener("click", () => {
+      closeModal();
+      selectArticle(b.dataset.driftOpen);
+    });
+  });
+  document.querySelectorAll("[data-drift-verify]").forEach((b) => {
+    b.addEventListener("click", async () => {
+      await api(`/api/articles/${encodeURIComponent(b.dataset.driftVerify)}/verify`, { method: "POST", body: {} });
+      toast(`Verified ${b.dataset.driftVerify}`, "success");
+      await openDriftAuditModal();
+    });
+  });
+}
+
+function openTemplatesModal() {
+  const tplEntries = Object.entries(state.templates || {});
+  openModal(`
+    <div class="modal-header">
+      <h3 class="modal-title">📑 Knowledge Base Article Templates</h3>
+      <button type="button" class="icon-btn" data-close-modal>✕</button>
+    </div>
+    <div class="modal-body">
+      ${tplEntries.map(([key, tpl]) => `
+        <div class="provider-card">
+          <div class="provider-head">
+            <div>
+              <strong>${escapeHtml(tpl.name)}</strong>
+              <div style="font-size:12px;color:var(--text-secondary);">${escapeHtml(tpl.description)}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" data-use-tpl="${escapeHtml(key)}">Use Template</button>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-muted);">Sections: ${escapeHtml(tpl.outline)}</div>
+        </div>
+      `).join("")}
+    </div>
+  `);
+  document.querySelectorAll("[data-use-tpl]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const key = b.dataset.useTpl;
+      openAiStudioModal();
+      const sel = document.getElementById("aiStudioTemplate");
+      if (sel) sel.value = key;
+    });
+  });
+}
+
+function openMcpSetupModal() {
+  const kbRoot = state.config?.kb_root || "./kb";
+  const snippet = JSON.stringify(
+    {
+      mcpServers: {
+        "dev-kb": {
+          command: "dev-kb",
+          args: ["mcp", "--kb", kbRoot],
+        },
+      },
+    },
+    null,
+    2
+  );
+  openModal(`
+    <div class="modal-header">
+      <h3 class="modal-title">⚡ MCP Agent Setup (Antigravity / Claude Code / Cursor)</h3>
+      <button type="button" class="icon-btn" data-close-modal>✕</button>
+    </div>
+    <div class="modal-body">
+      <p style="margin:0;font-size:13px;color:var(--text-secondary);">
+        Add this snippet to your coding agent's MCP configuration to expose <code>search_kb</code>, <code>read_article</code>, <code>create_article</code>, <code>update_article</code>, <code>ask_kb</code>, <code>check_drift</code>, <code>verify_article</code>, and <code>capture_error</code>.
+      </p>
+      <pre class="stream-box" style="max-height:240px;">${escapeHtml(snippet)}</pre>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" data-close-modal>Close</button>
+      <button type="button" class="btn btn-primary" id="btnCopyMcpSnippet">📋 Copy MCP JSON</button>
+    </div>
+  `);
+  document.getElementById("btnCopyMcpSnippet").addEventListener("click", () => {
+    navigator.clipboard?.writeText(snippet);
+    toast("Copied MCP JSON configuration", "success");
+  });
+}
+
+function openBuildSiteModal() {
+  openModal(`
+    <div class="modal-header">
+      <h3 class="modal-title">🌐 Build Multi-Page Static Documentation Site</h3>
+      <button type="button" class="icon-btn" data-close-modal>✕</button>
+    </div>
+    <div class="modal-body">
+      <div>
+        <label class="field-label">Output Directory</label>
+        <input id="siteOutDir" class="input-control" value="./dist-docs" />
+      </div>
+      <p style="margin:0;font-size:12.5px;color:var(--text-secondary);">
+        Generates <code>index.html</code>, individual rendered article HTML pages (tables, callouts, checklists, wiki-links), <code>search-index.json</code>, and copied attachments ready for GitHub Pages, Netlify, or Cloudflare Pages.
+      </p>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" data-close-modal>Cancel</button>
+      <button type="button" class="btn btn-primary" id="btnRunBuildSite">Build Static Site</button>
+    </div>
+  `);
+  document.getElementById("btnRunBuildSite").addEventListener("click", async () => {
+    const outDir = document.getElementById("siteOutDir").value.trim() || "./dist-docs";
+    const res = await api("/api/build-site", {
+      method: "POST",
+      body: { out_dir: outDir, project_slug: state.selectedProject || undefined },
+    });
+    closeModal();
+    toast(`Built static site (${res.articles} articles) at ${res.out_dir}`, "success");
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Global Event Wiring
 // ---------------------------------------------------------------------------
 function initEvents() {
-  // Tree delegation
-  document.getElementById("treeContainer").addEventListener("click", (e) => {
+  // Tree delegation, Drag-and-Drop & Keyboard Navigation
+  const treeEl = document.getElementById("treeContainer");
+  let draggedArticleId = null;
+
+  treeEl.addEventListener("dragstart", (e) => {
+    const row = e.target.closest("[data-select-article]");
+    if (!row) return;
+    draggedArticleId = row.dataset.selectArticle;
+    e.dataTransfer?.setData("text/plain", draggedArticleId);
+  });
+
+  treeEl.addEventListener("dragover", (e) => {
+    const target = e.target.closest("[data-drop-project]");
+    if (!target || !draggedArticleId) return;
+    e.preventDefault();
+    target.classList.add("drag-target");
+  });
+
+  treeEl.addEventListener("dragleave", (e) => {
+    e.target.closest("[data-drop-project]")?.classList.remove("drag-target");
+  });
+
+  treeEl.addEventListener("drop", async (e) => {
+    const target = e.target.closest("[data-drop-project]");
+    if (!target || !draggedArticleId) return;
+    e.preventDefault();
+    target.classList.remove("drag-target");
+    const artId = draggedArticleId;
+    draggedArticleId = null;
+    await api(`/api/articles/${encodeURIComponent(artId)}`, {
+      method: "PUT",
+      body: {
+        project_slug: target.dataset.dropProject,
+        folder: target.dataset.dropFolder || "",
+      },
+    });
+    toast(`Moved ${artId}`, "success");
+    await loadBootstrap(artId);
+  });
+
+  treeEl.addEventListener("keydown", (e) => {
+    const rows = [...treeEl.querySelectorAll("[data-select-article]")];
+    const idx = rows.indexOf(document.activeElement);
+    if (idx === -1) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      rows[(idx + 1) % rows.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      rows[(idx - 1 + rows.length) % rows.length]?.focus();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      selectArticle(rows[idx].dataset.selectArticle);
+    }
+  });
+
+  treeEl.addEventListener("click", (e) => {
     const quick = e.target.closest("[data-quick-create]");
     if (quick) {
       e.stopPropagation();
@@ -1914,9 +2392,14 @@ function initEvents() {
       const nav = btn.dataset.nav;
       if (nav === "ai-studio") openAiStudioModal();
       else if (nav === "ask-kb") openAskKbModal();
+      else if (nav === "graph") openKnowledgeGraphModal();
+      else if (nav === "drift") openDriftAuditModal();
       else if (nav === "import-project") openImportModal();
+      else if (nav === "templates") openTemplatesModal();
       else if (nav === "providers") openProvidersModal();
       else if (nav === "new-project") openNewProjectModal();
+      else if (nav === "mcp-setup") openMcpSetupModal();
+      else if (nav === "build-site") openBuildSiteModal();
       else if (nav === "export-html") {
         const q = state.selectedProject ? `?project=${encodeURIComponent(state.selectedProject)}` : "";
         window.open(`/api/export${q}`, "_blank");
@@ -1935,13 +2418,17 @@ function initEvents() {
   const getPaletteCommands = () => {
     const cmds = [
       { id: "cmd:ask", title: "> Ask Knowledge Base (RAG Q&A)", sub: "Query articles with Local or Cloud AI", run: openAskKbModal },
+      { id: "cmd:graph", title: "> Open Knowledge Graph", sub: "Visualize articles, tags, and wiki links", run: openKnowledgeGraphModal },
+      { id: "cmd:drift", title: "> Run Code-to-Docs Drift Audit", sub: "Detect missing paths and overdue reviews", run: openDriftAuditModal },
+      { id: "cmd:mcp", title: "> Copy MCP Agent Setup JSON", sub: "Connect Antigravity, Claude Code, or Cursor", run: openMcpSetupModal },
       { id: "cmd:theme", title: "> Toggle Dark / Light Theme", sub: "Switch UI color scheme", run: () => document.body.classList.toggle("theme-light") },
       { id: "cmd:export", title: "> Export HTML Bundle", sub: "Download standalone documentation", run: () => window.open("/api/export", "_blank") },
     ];
     if (!state.readonly) {
       cmds.unshift(
-        { id: "cmd:ai", title: "> Open AI Studio", sub: "Generate KB article from .md, vision screenshot, or git diff", run: openAiStudioModal },
+        { id: "cmd:ai", title: "> Open AI Studio", sub: "Generate KB article from .md, vision, git diff, or error log", run: openAiStudioModal },
         { id: "cmd:new", title: "> New Article", sub: "Create a blank Knowledge Base article", run: () => openNewArticleModal() },
+        { id: "cmd:site", title: "> Build Static Documentation Site", sub: "Export multi-page HTML site with search index", run: openBuildSiteModal },
         { id: "cmd:prov", title: "> Configure AI Providers & Local Models", sub: "Select LM Studio / Ollama / API keys", run: openProvidersModal },
         {
           id: "cmd:reindex",

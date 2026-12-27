@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, TextIO
 
 from devkb import __version__
-from devkb.ai import ask_knowledge_base, hybrid_search
+from devkb.ai import ask_knowledge_base, capture_error_log, check_code_drift, hybrid_search
 from devkb.store import KnowledgeBaseStore
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -87,6 +87,40 @@ TOOLS: List[Dict[str, Any]] = [
             "required": ["question"],
         },
     },
+    {
+        "name": "check_drift",
+        "description": "Audit KB articles for missing referenced file paths, stale verification dates, or recent git changes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"project_slug": {"type": "string"}},
+        },
+    },
+    {
+        "name": "verify_article",
+        "description": "Mark a Knowledge Base article as verified up-to-date.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "article_id": {"type": "string"},
+                "review_days": {"type": "integer", "description": "Review interval in days (default 90)"},
+            },
+            "required": ["article_id"],
+        },
+    },
+    {
+        "name": "capture_error",
+        "description": "Search runbooks for an error/stack trace and optionally save a new Troubleshooting KB entry.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "log_text": {"type": "string"},
+                "command": {"type": "string"},
+                "save": {"type": "boolean"},
+                "provider": {"type": "string"},
+            },
+            "required": ["log_text"],
+        },
+    },
 ]
 
 
@@ -118,7 +152,8 @@ def handle_mcp_request(store: KnowledgeBaseStore, req: Dict[str, Any], readonly:
         return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
     if method == "tools/list":
-        visible_tools = [t for t in TOOLS if not readonly or t["name"] not in ("create_article", "update_article")]
+        write_tools = {"create_article", "update_article", "verify_article"}
+        visible_tools = [t for t in TOOLS if not readonly or t["name"] not in write_tools]
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": visible_tools}}
 
     if method == "tools/call":
@@ -160,6 +195,28 @@ def handle_mcp_request(store: KnowledgeBaseStore, req: Dict[str, Any], readonly:
                     provider=args.get("provider"),
                 )
                 res = _tool_result(json.dumps(ans, indent=2))
+            elif name == "check_drift":
+                rep = check_code_drift(store, project_slug=args.get("project_slug"))
+                res = _tool_result(json.dumps(rep, indent=2))
+            elif name == "verify_article":
+                if readonly:
+                    res = _tool_result("Server is running in read-only mode.", is_error=True)
+                else:
+                    art = store.verify_article(args["article_id"], review_days=args.get("review_days"))
+                    res = _tool_result(json.dumps({"id": art["id"], "verified_at": art["verified_at"]} if art else {"error": "Not found"}, indent=2), is_error=art is None)
+            elif name == "capture_error":
+                save_flag = bool(args.get("save", False))
+                if save_flag and readonly:
+                    res = _tool_result("Server is running in read-only mode.", is_error=True)
+                else:
+                    cap = capture_error_log(
+                        store,
+                        log_text=args["log_text"],
+                        command=args.get("command", ""),
+                        save=save_flag,
+                        provider=args.get("provider"),
+                    )
+                    res = _tool_result(json.dumps(cap, indent=2))
             else:
                 res = _tool_result(f"Unknown tool: {name}", is_error=True)
         except Exception as exc:

@@ -12,13 +12,15 @@ from devkb import __version__
 from devkb.ai import (
     AIProviderError,
     ask_knowledge_base,
+    capture_error_log,
+    check_code_drift,
     discover_installed_local_models,
     discover_models,
     generate_from_git,
     generate_kb_entry,
     hybrid_search,
 )
-from devkb.importer import import_markdown_files
+from devkb.importer import import_markdown_files, import_openapi_spec, import_url_to_kb
 from devkb.mcp import serve_mcp_stdio
 from devkb.server import run_server
 from devkb.store import KnowledgeBaseStore
@@ -126,6 +128,44 @@ def build_parser() -> argparse.ArgumentParser:
     # mcp
     p_mcp = sub.add_parser("mcp", help="Run a Model Context Protocol (MCP) stdio server for coding agents")
     p_mcp.add_argument("--readonly", action="store_true", help="Expose read-only KB tools only")
+
+    # check-drift
+    p_drift = sub.add_parser("check-drift", help="Audit KB articles for missing referenced paths, recent changes, or stale verification")
+    p_drift.add_argument("--workspace", help="Workspace directory to check referenced files against")
+    p_drift.add_argument("--project", help="Filter by project slug")
+    p_drift.add_argument("--json", action="store_true", help="Output JSON")
+
+    # verify
+    p_ver = sub.add_parser("verify", help="Mark an article as freshly verified")
+    p_ver.add_argument("article_id", help="Article ID (e.g. ENG-A-4330)")
+    p_ver.add_argument("--review-days", type=int, default=90, help="Review interval in days")
+
+    # capture
+    p_cap = sub.add_parser("capture", help="Capture terminal error/log from stdin or --file and search/draft a Troubleshooting KB entry")
+    p_cap.add_argument("--file", "-f", help="Log file path (defaults to reading stdin)")
+    p_cap.add_argument("--cmd", default="", help="Command that produced the error")
+    p_cap.add_argument("--project", default="Engineering Playbook", help="Target project space")
+    p_cap.add_argument("--folder", default="Troubleshooting", help="Target folder")
+    p_cap.add_argument("--save", action="store_true", help="Save drafted Troubleshooting article to KB")
+    p_cap.add_argument("--provider", help="AI provider override")
+    p_cap.add_argument("--model", help="Model override")
+
+    # import-openapi
+    p_oapi = sub.add_parser("import-openapi", help="Import an OpenAPI / Swagger JSON or YAML spec into API Reference KB articles")
+    p_oapi.add_argument("spec", help="Path to OpenAPI JSON/YAML file")
+    p_oapi.add_argument("--project", default="API Reference", help="Target project space")
+    p_oapi.add_argument("--folder", default="API Reference", help="Base folder")
+    p_oapi.add_argument("--ai", action="store_true", help="Polish articles with AI")
+    p_oapi.add_argument("--provider", help="AI provider when --ai is used")
+
+    # import-url
+    p_url = sub.add_parser("import-url", help="Import a GitHub Issue/PR, file URL, or web page into a KB article")
+    p_url.add_argument("url", help="HTTP/HTTPS URL to import")
+    p_url.add_argument("--project", default="Imported Docs", help="Target project space")
+    p_url.add_argument("--folder", default="External References", help="Target folder")
+    p_url.add_argument("--template", default="how-to", choices=["how-to", "troubleshooting", "adr", "api-reference", "onboarding"])
+    p_url.add_argument("--no-ai", action="store_true", help="Import raw content without AI structuring")
+    p_url.add_argument("--provider", help="AI provider override")
 
     return parser
 
@@ -351,6 +391,82 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "mcp":
         serve_mcp_stdio(kb_root=kb_dir, readonly=args.readonly)
+        return 0
+
+    if args.command == "check-drift":
+        report = check_code_drift(store, workspace_dir=args.workspace, project_slug=args.project)
+        if args.json:
+            print(json.dumps(report, indent=2))
+            return 0
+        print(f"Checked {report['total_articles']} article(s); {report['flagged_count']} flagged.")
+        for r in report["reports"]:
+            tag = "[DRIFT]" if r["status"] == "drift" else ("[REVIEW]" if r["status"] == "review" else "[OK]")
+            print(f"  {tag} [{r['id']}] {r['title']}")
+            for reason in r["reasons"]:
+                print(f"       - {reason}")
+        return 0
+
+    if args.command == "verify":
+        art = store.verify_article(args.article_id, review_days=args.review_days)
+        if not art:
+            print(f"Error: article '{args.article_id}' not found", file=sys.stderr)
+            return 1
+        print(f"Verified [{art['id']}] {art['title']} (review every {art['review_days']} days)")
+        return 0
+
+    if args.command == "capture":
+        if args.file:
+            log_text = Path(args.file).expanduser().read_text(encoding="utf-8", errors="replace")
+        else:
+            log_text = sys.stdin.read()
+        if not log_text.strip():
+            print("Error: provide log input via stdin or --file", file=sys.stderr)
+            return 1
+        res = capture_error_log(
+            store=store,
+            log_text=log_text,
+            command=args.cmd,
+            project_name=args.project,
+            folder=args.folder,
+            save=args.save,
+            provider=args.provider,
+            model=args.model,
+        )
+        if res["existing_matches"]:
+            print("Existing matching KB articles:")
+            for m in res["existing_matches"]:
+                print(f"  - [{m['id']}] {m['title']} (score={m['score']})")
+        if res["article"]:
+            print(f"\nSaved Troubleshooting article: [{res['article']['id']}] {res['article']['title']}")
+        else:
+            print(f"\nDrafted Title: {res['generated']['title']}\n\n{res['generated']['body']}")
+        return 0
+
+    if args.command == "import-openapi":
+        created = import_openapi_spec(
+            store=store,
+            spec_source=args.spec,
+            project_name=args.project,
+            base_folder=args.folder,
+            use_ai=args.ai,
+            provider=args.provider,
+        )
+        print(f"Imported {len(created)} API Reference article(s).")
+        for a in created:
+            print(f"  - [{a['id']}] {a['title']}")
+        return 0
+
+    if args.command == "import-url":
+        art = import_url_to_kb(
+            store=store,
+            url=args.url,
+            project_name=args.project,
+            folder=args.folder,
+            template=args.template,
+            use_ai=not args.no_ai,
+            provider=args.provider,
+        )
+        print(f"Imported [{art['id']}] {art['title']}")
         return 0
 
     return 0
