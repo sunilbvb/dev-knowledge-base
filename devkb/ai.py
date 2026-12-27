@@ -43,6 +43,16 @@ TEMPLATES: Dict[str, Dict[str, str]] = {
         "description": "Get new developers running locally with architecture overview and conventions.",
         "outline": "Project Purpose, Architecture Overview, Local Setup, Running Tests, Common Workflows",
     },
+    "prd": {
+        "name": "Product Requirements (PRD)",
+        "description": "Define product goals, user personas, functional scope, non-functional criteria, and milestones.",
+        "outline": "Problem Statement & Goals, User Personas & Stories, Functional Requirements, Non-Functional Requirements, Success Metrics & Milestones, Open Questions",
+    },
+    "ard": {
+        "name": "Architecture Requirements (ARD)",
+        "description": "Specify system architecture, component boundaries, data flow, integrations, security, and scaling.",
+        "outline": "System Context & Goals, High-Level Architecture & Diagram, Components & Data Flow, API & Integration Contracts, Security, Reliability & Scale, Risks & Trade-offs",
+    },
 }
 
 

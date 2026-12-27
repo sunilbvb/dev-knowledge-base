@@ -27,6 +27,8 @@ from devkb.importer import (
     import_openapi_spec,
     import_rich_document,
     import_url_to_kb,
+    sync_project_docs,
+    sync_workspace_projects,
 )
 from devkb.mcp import serve_mcp_stdio
 from devkb.server import run_server
@@ -70,7 +72,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--desc", "-d", default="", help="Description or prompt for the KB article")
     p_gen.add_argument("--project", default="Engineering Playbook", help="Target project space")
     p_gen.add_argument("--folder", default="", help="Target folder path (e.g. Version control/Git)")
-    p_gen.add_argument("--template", default="how-to", choices=["how-to", "troubleshooting", "adr", "api-reference", "onboarding"])
+    p_gen.add_argument(
+        "--template",
+        default="how-to",
+        choices=["how-to", "troubleshooting", "adr", "api-reference", "onboarding", "prd", "ard"],
+    )
     p_gen.add_argument("--provider", help="AI provider: ollama, local_openai, openai, anthropic, gemini, openrouter, offline")
     p_gen.add_argument("--model", help="Override model name")
     p_gen.add_argument("--api-key", help="API key (overrides saved/env key)")
@@ -204,6 +210,17 @@ def build_parser() -> argparse.ArgumentParser:
     # install-hook
     p_hook = sub.add_parser("install-hook", help="Install a Git pre-commit hook to audit changed files for KB drift")
     p_hook.add_argument("--strict", action="store_true", help="Block commit if KB drift warnings are found")
+
+    # sync-project (Auto-discover PRD, ARD, ADR, API.md, Runbooks, OpenAPI & adapt KB)
+    p_sync = sub.add_parser("sync-project", help="Scan project(s) for PRD, ARD, ADR, API.md, Runbooks & OpenAPI docs and auto-adapt DevKB")
+    p_sync.add_argument("directory", nargs="?", default=".", help="Project or workspace directory to scan")
+    p_sync.add_argument("--project", default="", help="Target project space (defaults to directory name)")
+    p_sync.add_argument("--workspace-scan", action="store_true", help="Scan subdirectories as separate projects")
+    p_sync.add_argument("--ai", action="store_true", help="Adapt/synthesize documents with AI")
+    p_sync.add_argument("--dry-run", action="store_true", help="Preview detected document mapping without writing")
+    p_sync.add_argument("--no-index", action="store_true", help="Skip creating/updating Project Documentation Map article")
+    p_sync.add_argument("--provider", help="AI provider override")
+    p_sync.add_argument("--model", help="AI model override")
 
     return parser
 
@@ -553,6 +570,43 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "install-hook":
         res = store.install_git_hook(strict=bool(args.strict))
         print(f"Installed pre-commit drift hook at {res['hook_path']} (strict={res['strict']})")
+        return 0
+
+    if args.command == "sync-project":
+        if args.workspace_scan:
+            res = sync_workspace_projects(
+                store=store,
+                workspace_dir=args.directory,
+                use_ai=bool(args.ai),
+                provider=args.provider,
+                model=args.model,
+                dry_run=bool(args.dry_run),
+            )
+            print(
+                f"Workspace sync ({res['workspace']}): {res['projects_synced']} project(s) | "
+                f"created={res['total_created']} updated={res['total_updated']} skipped={res['total_skipped']}"
+            )
+            for pr in res["results"]:
+                print(f"  - {pr['project']}: +{len(pr['created'])} ~{len(pr['updated'])} ={len(pr['skipped'])}")
+            return 0
+
+        res = sync_project_docs(
+            store=store,
+            target_dir=args.directory,
+            project_name=args.project,
+            use_ai=bool(args.ai),
+            provider=args.provider,
+            model=args.model,
+            dry_run=bool(args.dry_run),
+            create_index=not args.no_index,
+        )
+        mode_lbl = "DRY-RUN" if res["dry_run"] else "Synced"
+        print(
+            f"{mode_lbl} project '{res['project']}': created={len(res['created'])}, "
+            f"updated={len(res['updated'])}, skipped={len(res['skipped'])}"
+        )
+        for p in res["plan"]:
+            print(f"  [{p['action'].upper():6}] [{p['doc_type_label']}] {p['rel_path']} -> {p['folder']}")
         return 0
 
     return 0

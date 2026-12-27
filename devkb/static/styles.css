@@ -1646,6 +1646,31 @@ body.theme-light .markdown-body code.inline-code {
 .drift-badge.review { background: var(--amber-bg); color: var(--amber); }
 .drift-badge.ok { background: var(--green-bg); color: var(--green); }
 
+.doc-type-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.doc-type-badge.prd, .doc-type-badge.onboarding { background: rgba(16, 185, 129, 0.14); color: var(--green); }
+.doc-type-badge.ard, .doc-type-badge.adr, .doc-type-badge.code_graph { background: rgba(167, 139, 250, 0.16); color: #a78bfa; }
+.doc-type-badge.api, .doc-type-badge.spec { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
+.doc-type-badge.runbook { background: var(--amber-bg); color: var(--amber); }
+
+.sync-status-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 99px;
+  text-transform: uppercase;
+}
+.sync-status-pill.new { background: var(--green-bg); color: var(--green); }
+.sync-status-pill.updated { background: var(--amber-bg); color: var(--amber); }
+.sync-status-pill.unchanged { background: var(--bg-surface); color: var(--text-muted); }
+
 @media print {
   .primary-rail, .tree-sidebar, .topbar, .toc-panel, .comment-composer, .meta-right, .attachments-dropzone {
     display: none !important;

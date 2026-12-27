@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from devkb.ai import AIProviderError, generate_kb_entry
-from devkb.store import KnowledgeBaseStore
+from devkb.store import KnowledgeBaseStore, slugify
 
 IGNORED_DIRS = {
     ".git",
@@ -34,6 +35,193 @@ IGNORED_DIRS = {
 
 DOC_EXTENSIONS = {".md", ".mdx", ".txt", ".rst"}
 CODE_EXTENSIONS = {".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".kt", ".yaml", ".yml", ".toml", ".json"}
+SPEC_EXTENSIONS = {".json", ".yaml", ".yml"}
+PROJECT_MARKERS = {
+    ".git",
+    "package.json",
+    "pyproject.toml",
+    "go.mod",
+    "Cargo.toml",
+    "pom.xml",
+    "README.md",
+    "PRD.md",
+    "ARD.md",
+    "API.md",
+    "ARCHITECTURE.md",
+    "docs",
+}
+
+
+def _file_hash(text_or_bytes: str | bytes) -> str:
+    data = text_or_bytes if isinstance(text_or_bytes, bytes) else text_or_bytes.encode("utf-8", errors="replace")
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def _is_openapi_content(name_lower: str, content: str) -> bool:
+    if any(k in name_lower for k in ("openapi", "swagger")):
+        return True
+    head = content[:1500]
+    if ('"openapi"' in head or "openapi:" in head or '"swagger"' in head or "swagger:" in head) and (
+        '"paths"' in content or "paths:" in content
+    ):
+        return True
+    return False
+
+
+def classify_project_doc(rel_path: str, content: str = "") -> Dict[str, Any]:
+    """Classify a project document (PRD, ARD, ADR, API, Runbook, Onboarding, Spec, etc.) to adapt KB layout."""
+    rel_norm = rel_path.replace("\\", "/")
+    p = Path(rel_norm)
+    name_lower = p.name.lower()
+    stem_lower = p.stem.lower()
+    path_lower = rel_norm.lower()
+    ext = p.suffix.lower()
+    head = "\n".join(content.splitlines()[:45]).lower()
+
+    if rel_norm.endswith("graphify-out/graph.json") or stem_lower == "graph_report":
+        return {
+            "doc_type": "code_graph",
+            "doc_type_label": "Code Graph",
+            "suggested_folder": "Architecture / Codebase Graph",
+            "suggested_template": "ard",
+            "suggested_tags": ["architecture", "graphify", "code-graph"],
+            "priority": 2,
+        }
+    if ext in SPEC_EXTENSIONS and _is_openapi_content(name_lower, content):
+        return {
+            "doc_type": "spec",
+            "doc_type_label": "OpenAPI",
+            "suggested_folder": "API Reference",
+            "suggested_template": "api-reference",
+            "suggested_tags": ["openapi", "api-reference", "spec"],
+            "priority": 3,
+        }
+    if ext == ".ipynb":
+        return {
+            "doc_type": "notebook",
+            "doc_type_label": "Notebook",
+            "suggested_folder": "Data & Notebooks",
+            "suggested_template": "how-to",
+            "suggested_tags": ["notebook", "ipynb"],
+            "priority": 6,
+        }
+    if (
+        stem_lower == "prd"
+        or stem_lower.startswith(("prd-", "prd_"))
+        or stem_lower.endswith(("-prd", "_prd"))
+        or "product-req" in stem_lower
+        or "product_req" in stem_lower
+        or "/prd/" in path_lower
+        or "# product requirement" in head
+    ):
+        return {
+            "doc_type": "prd",
+            "doc_type_label": "PRD",
+            "suggested_folder": "Product / PRD",
+            "suggested_template": "prd",
+            "suggested_tags": ["prd", "product", "requirements"],
+            "priority": 1,
+        }
+    if (
+        stem_lower.startswith(("adr-", "adr_"))
+        or stem_lower == "adr"
+        or "/adr/" in path_lower
+        or "/adrs/" in path_lower
+        or "/decisions/" in path_lower
+        or "architecture decision record" in head
+    ):
+        return {
+            "doc_type": "adr",
+            "doc_type_label": "ADR",
+            "suggested_folder": "Architecture / Decisions (ADR)",
+            "suggested_template": "adr",
+            "suggested_tags": ["adr", "decision", "architecture"],
+            "priority": 2,
+        }
+    if (
+        stem_lower == "ard"
+        or stem_lower.startswith(("ard-", "ard_", "rfc-", "rfc_", "hld", "lld"))
+        or stem_lower.endswith(("-ard", "_ard"))
+        or "architecture" in stem_lower
+        or "system-design" in stem_lower
+        or "system_design" in stem_lower
+        or stem_lower == "design"
+        or "/architecture/" in path_lower
+        or "/rfc/" in path_lower
+        or "# architecture requirement" in head
+    ):
+        return {
+            "doc_type": "ard",
+            "doc_type_label": "ARD",
+            "suggested_folder": "Architecture / ARD & Design",
+            "suggested_template": "ard",
+            "suggested_tags": ["ard", "architecture", "design"],
+            "priority": 2,
+        }
+    if (
+        stem_lower in ("api", "apis", "endpoints", "rest-api", "graphql", "grpc", "sdk")
+        or stem_lower.startswith(("api-", "api_"))
+        or stem_lower.endswith(("-api", "_api"))
+        or "/api/" in path_lower
+    ):
+        return {
+            "doc_type": "api",
+            "doc_type_label": "API",
+            "suggested_folder": "API Reference",
+            "suggested_template": "api-reference",
+            "suggested_tags": ["api", "reference"],
+            "priority": 3,
+        }
+    if (
+        any(k in stem_lower for k in ("runbook", "playbook", "troubleshoot", "incident", "ops", "deploy"))
+        or "/runbooks/" in path_lower
+        or "/ops/" in path_lower
+    ):
+        return {
+            "doc_type": "runbook",
+            "doc_type_label": "Runbook",
+            "suggested_folder": "Operations / Runbooks",
+            "suggested_template": "troubleshooting",
+            "suggested_tags": ["runbook", "operations", "troubleshooting"],
+            "priority": 4,
+        }
+    if stem_lower in ("readme", "onboarding", "quickstart", "getting-started", "getting_started", "setup", "install", "contributing"):
+        return {
+            "doc_type": "onboarding",
+            "doc_type_label": "Onboarding",
+            "suggested_folder": "Getting Started",
+            "suggested_template": "onboarding",
+            "suggested_tags": ["onboarding", "getting-started"],
+            "priority": 1,
+        }
+    if any(k in stem_lower for k in ("changelog", "release", "migration")):
+        return {
+            "doc_type": "changelog",
+            "doc_type_label": "Changelog",
+            "suggested_folder": "Releases & Changelog",
+            "suggested_template": "adr",
+            "suggested_tags": ["changelog", "release"],
+            "priority": 5,
+        }
+    if any(k in stem_lower for k in ("faq", "howto", "how-to", "guide")):
+        return {
+            "doc_type": "faq",
+            "doc_type_label": "Guide / FAQ",
+            "suggested_folder": "Guides & FAQ",
+            "suggested_template": "how-to",
+            "suggested_tags": ["faq", "guide"],
+            "priority": 5,
+        }
+
+    parent_rel = str(p.parent) if str(p.parent) != "." else ""
+    return {
+        "doc_type": "doc",
+        "doc_type_label": "Doc",
+        "suggested_folder": parent_rel or "Imported Docs",
+        "suggested_template": "how-to",
+        "suggested_tags": ["imported", ext.lstrip(".") or "doc"],
+        "priority": 7,
+    }
 
 
 def scan_directory(target_dir: str | Path, include_code: bool = False, max_files: int = 80) -> List[Dict[str, Any]]:
@@ -61,21 +249,25 @@ def scan_directory(target_dir: str | Path, include_code: bool = False, max_files
             except OSError:
                 continue
             rel = fpath.relative_to(root)
+            rel_str = str(rel)
             title_hint = fpath.stem.replace("-", " ").replace("_", " ").title()
             for line in content.splitlines()[:15]:
                 if line.startswith("# "):
                     title_hint = line[2:].strip()
                     break
+            cls = classify_project_doc(rel_str, content)
             discovered.append(
                 {
                     "path": str(fpath),
-                    "rel_path": str(rel),
+                    "rel_path": rel_str,
                     "folder": str(rel.parent) if str(rel.parent) != "." else "",
                     "name": fname,
                     "extension": fpath.suffix.lower(),
                     "size": size,
                     "title_hint": title_hint,
                     "preview": content[:300],
+                    "source_hash": _file_hash(content),
+                    **cls,
                 }
             )
             if len(discovered) >= max_files:
@@ -683,3 +875,483 @@ def import_rich_document(
             }
         )
     return {"article": art, "converter": converter}
+
+
+def _index_existing_project_sources(store: KnowledgeBaseStore, project_name: str) -> Dict[str, List[Dict[str, Any]]]:
+    """Map source_path -> matching KB articles for idempotent project synchronization."""
+    p_slug = slugify(project_name)
+    by_source: Dict[str, List[Dict[str, Any]]] = {}
+    for art in store.list_articles(project_slug=p_slug):
+        sp = (art.get("source_path") or "").strip()
+        if not sp:
+            src = art.get("source") or ""
+            for prefix in ("import:", "sync:", "sync-ai:", "openapi:", "openapi-ai:"):
+                if src.startswith(prefix):
+                    sp = src[len(prefix) :].strip()
+                    break
+        if sp:
+            by_source.setdefault(sp.replace("\\", "/"), []).append(art)
+    return by_source
+
+
+def scan_project_docs(
+    target_dir: str | Path,
+    store: Optional[KnowledgeBaseStore] = None,
+    project_name: str = "",
+    max_files: int = 120,
+) -> Dict[str, Any]:
+    """Discover all engineering documentation in a project (PRD, ARD, ADR, API, Runbooks, OpenAPI, Notebooks, Graphify)."""
+    root = Path(target_dir).expanduser().resolve()
+    if not root.exists() or not root.is_dir():
+        raise FileNotFoundError(f"Directory does not exist: {root}")
+
+    resolved_project = project_name.strip() or root.name.replace("-", " ").replace("_", " ").title()
+    existing_map = _index_existing_project_sources(store, resolved_project) if store else {}
+    store_root = store.root.resolve() if store else None
+
+    discovered: List[Dict[str, Any]] = []
+    for current, dirs, files in os.walk(root):
+        cur_path = Path(current).resolve()
+        is_kb_dir = (cur_path / ".devkb").is_dir() or (store_root is not None and cur_path == store_root)
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if d not in IGNORED_DIRS
+            and (not d.startswith(".") or d == "graphify-out")
+            and not (is_kb_dir and d == "projects")
+            and not (Path(current) / d / ".devkb").is_dir()
+            and not (store_root and (Path(current) / d).resolve() == store_root)
+        )
+        for fname in sorted(files):
+            fpath = Path(current) / fname
+            ext = fpath.suffix.lower()
+            is_spec_candidate = ext in SPEC_EXTENSIONS and any(k in fname.lower() for k in ("openapi", "swagger"))
+            is_graphify = fname == "graph.json" and fpath.parent.name == "graphify-out"
+            is_nb = ext == ".ipynb"
+            is_doc = ext in DOC_EXTENSIONS
+            if not (is_doc or is_nb or is_spec_candidate or is_graphify):
+                if ext in SPEC_EXTENSIONS:
+                    # Peek small JSON/YAML files for OpenAPI header
+                    try:
+                        if fpath.stat().st_size <= 256_000:
+                            peek = fpath.read_text(encoding="utf-8", errors="replace")[:1500]
+                            is_spec_candidate = _is_openapi_content(fname.lower(), peek)
+                    except OSError:
+                        pass
+                if not is_spec_candidate:
+                    continue
+
+            try:
+                size = fpath.stat().st_size
+                if size > 1_000_000:
+                    continue
+                content = fpath.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+
+            rel_str = str(fpath.relative_to(root)).replace("\\", "/")
+            cls = classify_project_doc(rel_str, content)
+            src_hash = _file_hash(content)
+
+            title_hint = fpath.stem.replace("-", " ").replace("_", " ").title()
+            if cls["doc_type"] == "code_graph":
+                title_hint = f"{resolved_project} — Codebase Architecture Graph"
+            elif cls["doc_type"] == "spec":
+                title_hint = f"{resolved_project} — OpenAPI Specification ({fname})"
+            else:
+                for line in content.splitlines()[:20]:
+                    if line.startswith("# "):
+                        title_hint = line[2:].strip()
+                        break
+
+            matched = existing_map.get(rel_str, [])
+            sync_status = "new"
+            existing_id = None
+            if matched:
+                existing_id = matched[0]["id"]
+                if any(m.get("source_hash") == src_hash for m in matched):
+                    sync_status = "unchanged"
+                else:
+                    sync_status = "updated"
+
+            discovered.append(
+                {
+                    "path": str(fpath),
+                    "rel_path": rel_str,
+                    "folder": str(Path(rel_str).parent) if str(Path(rel_str).parent) != "." else "",
+                    "name": fname,
+                    "extension": ext,
+                    "size": size,
+                    "title_hint": title_hint,
+                    "preview": content[:300],
+                    "source_hash": src_hash,
+                    "sync_status": sync_status,
+                    "existing_article_id": existing_id,
+                    **cls,
+                }
+            )
+            if len(discovered) >= max_files:
+                break
+        if len(discovered) >= max_files:
+            break
+
+    discovered.sort(key=lambda d: (d.get("priority", 9), d["rel_path"]))
+    counts_by_type: Dict[str, int] = {}
+    sync_summary = {"new": 0, "updated": 0, "unchanged": 0}
+    for d in discovered:
+        counts_by_type[d["doc_type_label"]] = counts_by_type.get(d["doc_type_label"], 0) + 1
+        sync_summary[d["sync_status"]] = sync_summary.get(d["sync_status"], 0) + 1
+
+    return {
+        "directory": str(root),
+        "project_suggestion": resolved_project,
+        "files": discovered,
+        "counts_by_type": counts_by_type,
+        "sync_summary": sync_summary,
+    }
+
+
+def discover_workspace_projects(workspace_dir: str | Path, max_projects: int = 25) -> List[Dict[str, Any]]:
+    """Scan a parent workspace directory to locate individual codebases/projects containing documentation."""
+    root = Path(workspace_dir).expanduser().resolve()
+    if not root.exists() or not root.is_dir():
+        raise FileNotFoundError(f"Directory does not exist: {root}")
+
+    candidates: List[Dict[str, Any]] = []
+    for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_dir() or entry.name in IGNORED_DIRS or entry.name.startswith("."):
+            continue
+        # Skip pure DevKB storage dirs
+        if (entry / ".devkb").is_dir() and not (entry / "devkb").is_dir() and not (entry / "package.json").is_file():
+            continue
+        markers = [m for m in sorted(PROJECT_MARKERS) if (entry / m).exists()]
+        if not markers:
+            continue
+        scan = scan_project_docs(entry, max_files=60)
+        if not scan["files"]:
+            continue
+        candidates.append(
+            {
+                "name": entry.name.replace("-", " ").replace("_", " ").title(),
+                "dir_name": entry.name,
+                "path": str(entry),
+                "markers": markers[:6],
+                "doc_count": len(scan["files"]),
+                "counts_by_type": scan["counts_by_type"],
+            }
+        )
+        if len(candidates) >= max_projects:
+            break
+    return candidates
+
+
+def _upsert_project_doc_map(
+    store: KnowledgeBaseStore,
+    project_name: str,
+    root: Path,
+) -> Optional[Dict[str, Any]]:
+    """Create or update a Project Documentation Map article linking categorized docs with [[ID]] wiki-links."""
+    p_slug = slugify(project_name)
+    all_articles = [
+        a for a in store.list_articles(project_slug=p_slug) if a.get("source_path") != "__devkb_project_map__"
+    ]
+    if len(all_articles) < 2:
+        return None
+
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for a in all_articles:
+        dt = (a.get("doc_type") or "").lower()
+        label = {
+            "prd": "Product Requirements (PRD)",
+            "ard": "Architecture & Design (ARD)",
+            "adr": "Architecture Decisions (ADR)",
+            "code_graph": "Codebase Graph",
+            "spec": "OpenAPI Specifications",
+            "api": "API Reference",
+            "runbook": "Operations & Runbooks",
+            "onboarding": "Getting Started & Onboarding",
+            "changelog": "Releases & Changelog",
+            "faq": "Guides & FAQ",
+            "notebook": "Data & Notebooks",
+        }.get(dt, a.get("folder") or "Project Documentation")
+        groups.setdefault(label, []).append(a)
+
+    lines = [
+        f"> [!INFO]\n> Auto-adapted Knowledge Base index for project `{root.name}`. Links automatically update the Knowledge Graph & backlinks.\n",
+        f"## {project_name} Documentation Map\n",
+    ]
+    for section, items in groups.items():
+        lines.append(f"### {section}\n")
+        for item in sorted(items, key=lambda x: x["title"].lower()):
+            sp = f" — `{item['source_path']}`" if item.get("source_path") else ""
+            lines.append(f"- [[{item['id']}|{item['title']}]]{sp}")
+        lines.append("")
+
+    body = "\n".join(lines).strip() + "\n"
+    existing_map = next(
+        (a for a in store.list_articles(project_slug=p_slug) if a.get("source_path") == "__devkb_project_map__"),
+        None,
+    )
+    title = f"{project_name} — Project Documentation Map"
+    if existing_map:
+        if existing_map.get("body", "").strip() == body.strip():
+            return existing_map
+        return store.update_article(
+            existing_map["id"],
+            {
+                "title": title,
+                "folder": "Getting Started",
+                "tags": ["index", "overview", "auto-adapted"],
+                "body": body,
+                "source": "sync:project-map",
+            },
+        )
+    return store.create_article(
+        {
+            "title": title,
+            "project": project_name,
+            "folder": "Getting Started",
+            "tags": ["index", "overview", "auto-adapted"],
+            "body": body,
+            "source": "sync:project-map",
+            "doc_type": "onboarding",
+            "source_path": "__devkb_project_map__",
+            "order": 1,
+        }
+    )
+
+
+def sync_project_docs(
+    store: KnowledgeBaseStore,
+    target_dir: str | Path,
+    project_name: str = "",
+    use_ai: bool = False,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    api_key: Optional[str] = None,
+    selected_paths: Optional[List[str]] = None,
+    dry_run: bool = False,
+    create_index: bool = True,
+    include_openapi: bool = True,
+) -> Dict[str, Any]:
+    """Scan a project for PRD, ARD, ADR, API.md, Runbooks, OpenAPI & notebooks and adapt DevKB incrementally."""
+    scan = scan_project_docs(target_dir, store=store, project_name=project_name)
+    root = Path(scan["directory"])
+    resolved_project = scan["project_suggestion"]
+    files = scan["files"]
+
+    if selected_paths:
+        selected_set = {str(Path(p).resolve()) if Path(p).is_absolute() else p.replace("\\", "/") for p in selected_paths}
+        files = [f for f in files if f["path"] in selected_set or f["rel_path"] in selected_set]
+
+    created: List[Dict[str, Any]] = []
+    updated: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
+    plan: List[Dict[str, Any]] = []
+
+    for item in files:
+        action = "create" if item["sync_status"] == "new" else "update" if item["sync_status"] == "updated" else "skip"
+        plan_entry = {
+            "rel_path": item["rel_path"],
+            "doc_type": item["doc_type"],
+            "doc_type_label": item["doc_type_label"],
+            "folder": item["suggested_folder"],
+            "template": item["suggested_template"],
+            "action": action,
+            "existing_article_id": item.get("existing_article_id"),
+        }
+        plan.append(plan_entry)
+        if dry_run or action == "skip":
+            if action == "skip":
+                skipped.append(plan_entry)
+            continue
+
+        fpath = Path(item["path"])
+        rel_path = item["rel_path"]
+        src_hash = item["source_hash"]
+        doc_type = item["doc_type"]
+        folder = item["suggested_folder"]
+        tags = list(dict.fromkeys([*item["suggested_tags"], "auto-adapted"]))
+
+        if doc_type == "spec" and include_openapi:
+            spec_arts = import_openapi_spec(
+                store=store,
+                spec_source=str(fpath),
+                project_name=resolved_project,
+                base_folder=folder,
+                use_ai=use_ai,
+                provider=provider,
+                model=model,
+            )
+            for s_art in spec_arts:
+                upd = store.update_article(
+                    s_art["id"],
+                    {"doc_type": "spec", "source_path": rel_path, "source_hash": src_hash},
+                )
+                created.append(upd or s_art)
+            continue
+
+        if doc_type == "code_graph" and fpath.suffix.lower() == ".json":
+            gf = import_graphify_to_kb(
+                store=store,
+                target_path=fpath,
+                project_name=resolved_project,
+                folder=folder,
+                use_ai=use_ai,
+                provider=provider,
+                model=model,
+            )
+            upd = store.update_article(
+                gf["article"]["id"],
+                {"doc_type": "code_graph", "source_path": rel_path, "source_hash": src_hash},
+            )
+            created.append(upd or gf["article"])
+            continue
+
+        if doc_type == "notebook":
+            rich = import_rich_document(
+                store=store,
+                filename=item["name"],
+                file_path=fpath,
+                project_name=resolved_project,
+                folder=folder,
+                use_ai=use_ai,
+                provider=provider,
+                model=model,
+            )
+            art_nb = rich["article"]
+            if item["existing_article_id"] and item["existing_article_id"] != art_nb["id"]:
+                updated_nb = store.update_article(
+                    item["existing_article_id"],
+                    {
+                        "title": art_nb["title"],
+                        "folder": folder,
+                        "tags": tags,
+                        "body": art_nb["body"],
+                        "doc_type": "notebook",
+                        "source": f"sync:{rel_path}",
+                        "source_path": rel_path,
+                        "source_hash": src_hash,
+                    },
+                )
+                store.delete_article(art_nb["id"])
+                if updated_nb:
+                    updated.append(updated_nb)
+            else:
+                upd = store.update_article(
+                    art_nb["id"],
+                    {"doc_type": "notebook", "source_path": rel_path, "source_hash": src_hash},
+                )
+                created.append(upd or art_nb)
+            continue
+
+        # Standard Markdown / Text / RST documentation (PRD, ARD, ADR, API.md, Runbook, Onboarding, etc.)
+        content = fpath.read_text(encoding="utf-8", errors="replace")
+        if use_ai:
+            gen = generate_kb_entry(
+                store=store,
+                description=f"Adapt `{rel_path}` ({item['doc_type_label']}) into a structured {item['doc_type_label']} Knowledge Base article for project `{resolved_project}`.",
+                source_markdown=content,
+                source_name=rel_path,
+                template=item["suggested_template"],
+                folder=folder,
+                provider=provider,
+                model=model,
+                api_key=api_key,
+            )
+            title = gen["title"]
+            body = gen["body"]
+            tags = list(dict.fromkeys([*tags, *gen["tags"]]))
+            folder = gen["folder"] or folder
+            callout = gen.get("callout")
+            src_label = f"sync-ai:{rel_path}"
+        else:
+            lines = content.splitlines()
+            title = item["title_hint"]
+            body = content
+            if lines and lines[0].startswith("# "):
+                title = lines[0][2:].strip() or title
+                body = "\n".join(lines[1:]).lstrip("\n")
+            callout = None
+            src_label = f"sync:{rel_path}"
+
+        if action == "update" and item.get("existing_article_id"):
+            art = store.update_article(
+                item["existing_article_id"],
+                {
+                    "title": title,
+                    "folder": folder,
+                    "tags": tags,
+                    "callout": callout,
+                    "body": body or f"Synced from `{rel_path}`.",
+                    "source": src_label,
+                    "doc_type": doc_type,
+                    "source_path": rel_path,
+                    "source_hash": src_hash,
+                },
+            )
+            if art:
+                updated.append(art)
+        else:
+            art = store.create_article(
+                {
+                    "title": title,
+                    "project": resolved_project,
+                    "folder": folder,
+                    "tags": tags,
+                    "callout": callout,
+                    "body": body or f"Synced from `{rel_path}`.",
+                    "source": src_label,
+                    "source_detail": f"Auto-adapted {item['doc_type_label']} from {rel_path}",
+                    "doc_type": doc_type,
+                    "source_path": rel_path,
+                    "source_hash": src_hash,
+                }
+            )
+            created.append(art)
+
+    index_article = _upsert_project_doc_map(store, resolved_project, root) if (not dry_run and create_index) else None
+    return {
+        "project": resolved_project,
+        "directory": str(root),
+        "dry_run": dry_run,
+        "counts_by_type": scan["counts_by_type"],
+        "plan": plan,
+        "created": created,
+        "updated": updated,
+        "skipped": skipped,
+        "index_article": index_article,
+    }
+
+
+def sync_workspace_projects(
+    store: KnowledgeBaseStore,
+    workspace_dir: str | Path,
+    use_ai: bool = False,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Scan all projects inside a workspace directory and auto-adapt each into its own KB Project Space."""
+    projects = discover_workspace_projects(workspace_dir)
+    results = []
+    for proj in projects:
+        results.append(
+            sync_project_docs(
+                store=store,
+                target_dir=proj["path"],
+                project_name=proj["name"],
+                use_ai=use_ai,
+                provider=provider,
+                model=model,
+                dry_run=dry_run,
+            )
+        )
+    return {
+        "workspace": str(Path(workspace_dir).expanduser().resolve()),
+        "projects_synced": len(results),
+        "total_created": sum(len(r["created"]) for r in results),
+        "total_updated": sum(len(r["updated"]) for r in results),
+        "total_skipped": sum(len(r["skipped"]) for r in results),
+        "results": results,
+    }

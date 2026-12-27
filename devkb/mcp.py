@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, TextIO
 
 from devkb import __version__
 from devkb.ai import ask_knowledge_base, capture_error_log, check_code_drift, hybrid_search
+from devkb.importer import scan_project_docs, sync_project_docs, sync_workspace_projects
 from devkb.store import KnowledgeBaseStore
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -133,6 +134,33 @@ TOOLS: List[Dict[str, Any]] = [
             "required": ["query"],
         },
     },
+    {
+        "name": "scan_project_docs",
+        "description": "Scan a project directory for PRD, ARD, ADR, API.md, Runbooks, OpenAPI, and Notebooks with auto-classification and sync status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "directory": {"type": "string", "description": "Project directory path"},
+                "project": {"type": "string", "description": "Optional project space name"},
+            },
+            "required": ["directory"],
+        },
+    },
+    {
+        "name": "sync_project_docs",
+        "description": "Automatically scan PRD, ARD, ADR, API.md, Runbooks & OpenAPI docs in a project and adapt DevKB articles incrementally.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "directory": {"type": "string", "description": "Project or workspace directory path"},
+                "project": {"type": "string", "description": "Optional project space name"},
+                "use_ai": {"type": "boolean", "description": "Synthesize/adapt with AI (default false)"},
+                "workspace_scan": {"type": "boolean", "description": "Scan child project folders inside workspace"},
+                "dry_run": {"type": "boolean", "description": "Preview plan without modifying KB"},
+            },
+            "required": ["directory"],
+        },
+    },
 ]
 
 
@@ -164,7 +192,7 @@ def handle_mcp_request(store: KnowledgeBaseStore, req: Dict[str, Any], readonly:
         return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
     if method == "tools/list":
-        write_tools = {"create_article", "update_article", "verify_article"}
+        write_tools = {"create_article", "update_article", "verify_article", "sync_project_docs"}
         visible_tools = [t for t in TOOLS if not readonly or t["name"] not in write_tools]
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": visible_tools}}
 
@@ -232,6 +260,37 @@ def handle_mcp_request(store: KnowledgeBaseStore, req: Dict[str, Any], readonly:
             elif name == "query_code_graph":
                 cg = store.query_code_graph(args["query"], workspace_dir=args.get("workspace"))
                 res = _tool_result(json.dumps(cg, indent=2))
+            elif name == "scan_project_docs":
+                scanned = scan_project_docs(args["directory"], store=store, project_name=args.get("project", ""))
+                for item in scanned.get("files", []):
+                    item.pop("preview", None)
+                res = _tool_result(json.dumps(scanned, indent=2))
+            elif name == "sync_project_docs":
+                if readonly:
+                    res = _tool_result("Server is running in read-only mode.", is_error=True)
+                elif args.get("workspace_scan"):
+                    synced = sync_workspace_projects(
+                        store,
+                        args["directory"],
+                        use_ai=bool(args.get("use_ai", False)),
+                        dry_run=bool(args.get("dry_run", False)),
+                    )
+                    res = _tool_result(json.dumps({"projects_synced": synced["projects_synced"], "total_created": synced["total_created"], "total_updated": synced["total_updated"]}, indent=2))
+                else:
+                    synced = sync_project_docs(
+                        store,
+                        args["directory"],
+                        project_name=args.get("project", ""),
+                        use_ai=bool(args.get("use_ai", False)),
+                        dry_run=bool(args.get("dry_run", False)),
+                    )
+                    res = _tool_result(json.dumps({
+                        "project": synced["project"],
+                        "created_ids": [a["id"] for a in synced["created"]],
+                        "updated_ids": [a["id"] for a in synced["updated"]],
+                        "skipped_count": len(synced["skipped"]),
+                        "index_article_id": synced["index_article"]["id"] if synced.get("index_article") else None,
+                    }, indent=2))
             else:
                 res = _tool_result(f"Unknown tool: {name}", is_error=True)
         except Exception as exc:

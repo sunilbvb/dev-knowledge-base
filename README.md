@@ -264,8 +264,9 @@ dev-kb serve --port 4173
 | --- | --- | --- |
 | `init` | `--project <name>` (default: `"Engineering Playbook"`), `--author <name>` | Initialize `.devkb/`, `projects/`, and an initial project space |
 | `serve` | `--host <host>` (default: `127.0.0.1`), `--port <port>` (default: `4173`), `--verbose`, `--readonly` | Launch the Web Studio & REST/SSE API server |
-| `generate` | `--file/-f <path>`, `--desc/-d <text>`, `--project <name>`, `--folder <path>`, `--template <how-to\|troubleshooting\|adr\|api-reference\|onboarding>`, `--provider <name>`, `--model <name>`, `--api-key <key>`, `--dry-run` | Generate a structured KB article from a file and/or description |
+| `generate` | `--file/-f <path>`, `--desc/-d <text>`, `--project <name>`, `--folder <path>`, `--template <how-to\|troubleshooting\|adr\|api-reference\|onboarding\|prd\|ard>`, `--provider <name>`, `--model <name>`, `--api-key <key>`, `--dry-run` | Generate a structured KB article from a file and/or description |
 | `import` | `<directory>`, `--project <name>` (default: `"Imported Docs"`), `--folder <path>`, `--ai`, `--provider <name>`, `--model <name>` | Scan a project directory and import docs (or synthesize with AI via `--ai`) |
+| `sync-project` | `[directory]` (default: `.`), `--project <name>`, `--workspace-scan`, `--ai`, `--dry-run`, `--no-index`, `--provider <name>`, `--model <name>` | Smart-scan project docs (`PRD`, `ARD`, `ADR`, `API.md`, `Runbooks`, `OpenAPI`, `.ipynb`) and adapt DevKB incrementally |
 | `list` | `--project <slug>`, `--json` | List articles (human-readable or JSON) |
 | `search` | `<query>`, `--project <slug>` | Run hybrid keyword + semantic search |
 | `ask` | `<question>`, `--provider <name>`, `--model <name>`, `--api-key <key>` | Ask a natural-language question with cited KB sources |
@@ -331,6 +332,11 @@ OPENAI_API_KEY="sk-..." ./dev-kb generate \
 ./dev-kb from-graphify . --project "Architecture"
 ./dev-kb pack . --project "My Service"
 ./dev-kb import-doc ./analysis.ipynb --project "Data Science"
+
+# Smart-scan a project (PRD, ARD, ADR, API.md, Runbook, OpenAPI) and adapt DevKB incrementally
+./dev-kb sync-project /path/to/my-service --dry-run
+./dev-kb sync-project /path/to/my-service
+./dev-kb sync-project /path/to/workspace --workspace-scan
 
 # Check code-to-docs drift (paths + AST symbols) & install Git pre-commit hook
 ./dev-kb check-drift --workspace .

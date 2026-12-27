@@ -26,10 +26,14 @@ from devkb.ai import (
     transform_article_with_ai,
 )
 from devkb.importer import (
+    classify_project_doc,
     generate_repo_onboarding_pack,
     import_graphify_to_kb,
     import_openapi_spec,
     import_rich_document,
+    scan_project_docs,
+    sync_project_docs,
+    sync_workspace_projects,
 )
 from devkb.store import KnowledgeBaseStore
 
@@ -347,6 +351,67 @@ class TestAIEngine(unittest.TestCase):
         gf_res = import_graphify_to_kb(self.store, ws, project_name="Architecture", use_ai=False)
         self.assertGreaterEqual(gf_res["nodes"], 1)
         self.assertIn("process_job", gf_res["article"]["body"])
+
+    def test_smart_project_doc_scanner_incremental_sync_and_workspace(self) -> None:
+        ws_root = Path(self.tmp.name) / "multi-workspace"
+        pay = ws_root / "payments-service"
+        (pay / "docs" / "adr").mkdir(parents=True)
+        (pay / "PRD.md").write_text("# Payments PRD\n\nAccept card and UPI payments.\n", encoding="utf-8")
+        (pay / "ARD.md").write_text("# Payments ARD\n\nEvent-driven ledger architecture.\n", encoding="utf-8")
+        (pay / "API.md").write_text("# Payments API\n\nPOST /v1/charges\n", encoding="utf-8")
+        (pay / "RUNBOOK.md").write_text("# Settlement Runbook\n\nRetry stuck batches.\n", encoding="utf-8")
+        (pay / "README.md").write_text("# Payments Service\n\nQuick start.\n", encoding="utf-8")
+        (pay / "docs" / "adr" / "ADR-001-ledger.md").write_text("# Double Entry Ledger\n\nImmutable journal.\n", encoding="utf-8")
+        (pay / "openapi.json").write_text(
+            json.dumps({"openapi": "3.0.0", "info": {"title": "Pay"}, "paths": {"/charges": {"post": {"summary": "Charge"}}}}),
+            encoding="utf-8",
+        )
+
+        auth = ws_root / "auth-gateway"
+        auth.mkdir(parents=True)
+        (auth / "PRD.md").write_text("# Auth Gateway PRD\n\nOAuth2 & JWT issuance.\n", encoding="utf-8")
+
+        scan = scan_project_docs(pay, store=self.store)
+        by_rel = {f["rel_path"]: f for f in scan["files"]}
+        self.assertEqual(by_rel["PRD.md"]["doc_type"], "prd")
+        self.assertEqual(by_rel["PRD.md"]["suggested_folder"], "Product / PRD")
+        self.assertEqual(by_rel["ARD.md"]["doc_type"], "ard")
+        self.assertEqual(by_rel["ARD.md"]["suggested_folder"], "Architecture / ARD & Design")
+        self.assertEqual(by_rel["API.md"]["doc_type"], "api")
+        self.assertEqual(by_rel["docs/adr/ADR-001-ledger.md"]["doc_type"], "adr")
+        self.assertEqual(by_rel["RUNBOOK.md"]["doc_type"], "runbook")
+        self.assertEqual(by_rel["README.md"]["doc_type"], "onboarding")
+        self.assertEqual(by_rel["openapi.json"]["doc_type"], "spec")
+
+        # Dry run creates nothing
+        dry = sync_project_docs(self.store, pay, dry_run=True)
+        self.assertEqual(len(dry["created"]), 0)
+        self.assertGreaterEqual(len(dry["plan"]), 7)
+
+        # First real sync creates all docs + index map
+        first = sync_project_docs(self.store, pay)
+        self.assertGreaterEqual(len(first["created"]), 7)
+        self.assertIsNotNone(first["index_article"])
+        prd_art = next(a for a in first["created"] if a.get("source_path") == "PRD.md")
+        self.assertEqual(prd_art["doc_type"], "prd")
+
+        # Re-running immediately skips all unchanged files
+        second = sync_project_docs(self.store, pay)
+        self.assertEqual(len(second["created"]), 0)
+        self.assertEqual(len(second["updated"]), 0)
+        self.assertGreaterEqual(len(second["skipped"]), 6)
+
+        # Modifying PRD updates existing article in-place preserving its ID
+        (pay / "PRD.md").write_text("# Payments PRD\n\nAccept card, UPI, and SEPA payments.\n", encoding="utf-8")
+        third = sync_project_docs(self.store, pay)
+        self.assertEqual(len(third["updated"]), 1)
+        self.assertEqual(third["updated"][0]["id"], prd_art["id"])
+        self.assertIn("SEPA", third["updated"][0]["body"])
+
+        # Workspace multi-project sync picks up both payments-service & auth-gateway
+        ws_sync = sync_workspace_projects(self.store, ws_root)
+        self.assertEqual(ws_sync["projects_synced"], 2)
+        self.assertGreaterEqual(ws_sync["total_created"], 1)
 
 
 if __name__ == "__main__":

@@ -46,19 +46,22 @@ class TestMCPServer(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "verify_article", "arguments": {"article_id": "ENG-A-101"}}},
             {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "check_drift", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "query_code_graph", "arguments": {"query": "store"}}},
+            {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "scan_project_docs", "arguments": {"directory": "."}}},
         ]
         stdin = io.StringIO("\n".join(json.dumps(r) for r in requests) + "\n")
         stdout = io.StringIO()
         serve_mcp_stdio(self.tmp.name, readonly=False, in_stream=stdin, out_stream=stdout)
 
         responses = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
-        self.assertEqual(len(responses), 8)  # notification emits no response
+        self.assertEqual(len(responses), 9)  # notification emits no response
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "dev-kb")
         tool_names = [t["name"] for t in responses[1]["result"]["tools"]]
         self.assertIn("create_article", tool_names)
         self.assertIn("check_drift", tool_names)
         self.assertIn("verify_article", tool_names)
         self.assertIn("query_code_graph", tool_names)
+        self.assertIn("scan_project_docs", tool_names)
+        self.assertIn("sync_project_docs", tool_names)
 
         search_hits = json.loads(responses[2]["result"]["content"][0]["text"])
         self.assertEqual(search_hits[0]["id"], "ENG-A-101")
@@ -79,6 +82,9 @@ class TestMCPServer(unittest.TestCase):
         self.assertIn("matches", cg)
         self.assertIn("blast_radius_nodes", cg)
 
+        scanned = json.loads(responses[8]["result"]["content"][0]["text"])
+        self.assertIn("counts_by_type", scanned)
+
     def test_mcp_readonly_blocks_writes(self) -> None:
         requests = [
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
@@ -96,6 +102,8 @@ class TestMCPServer(unittest.TestCase):
         responses = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
         tool_names = [t["name"] for t in responses[0]["result"]["tools"]]
         self.assertNotIn("create_article", tool_names)
+        self.assertNotIn("sync_project_docs", tool_names)
+        self.assertIn("scan_project_docs", tool_names)
         self.assertTrue(responses[1]["result"]["isError"])
 
 

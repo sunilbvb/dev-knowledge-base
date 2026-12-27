@@ -214,6 +214,20 @@ See [API.md](API.md#2-mcp-model-context-protocol-stdio-api) for full JSON-RPC sc
 
 ## Importing, Exporting, Static Sites & Team Hosting
 
+### How do I scan & adapt project documentation (`PRD.md`, `ARD.md`, `API.md`, Runbooks)?
+Use the **⚡ Smart Project Sync** tab in **Import Docs** or run:
+```bash
+# Preview auto-classification & sync plan across PRD, ARD, ADR, API.md, OpenAPI, Runbooks, Notebooks
+./dev-kb sync-project /path/to/repo --dry-run
+
+# Adapt & sync incrementally (creates new docs, updates changed ones in-place, skips unchanged, builds Doc Map)
+./dev-kb sync-project /path/to/repo
+
+# Scan an entire multi-repo workspace folder and adapt each project into its own KB space
+./dev-kb sync-project /path/to/workspace --workspace-scan
+```
+DevKB classifies `PRD` -> `Product / PRD`, `ARD`/`ARCHITECTURE`/`RFC` -> `Architecture / ARD & Design`, `ADR-*` -> `Architecture / Decisions (ADR)`, `API.md`/OpenAPI -> `API Reference`, `RUNBOOK` -> `Operations / Runbooks`, and `README` -> `Getting Started`, hashing files (`source_hash`) so re-syncing never creates duplicates.
+
 ### How do I import existing documentation from another repository?
 Use the **Import Project** modal in the UI or run:
 ```bash

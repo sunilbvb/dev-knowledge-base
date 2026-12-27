@@ -1521,12 +1521,13 @@ function openAskKbModal() {
 function openImportModal() {
   openModal(`
     <div class="modal-header">
-      <h3 class="modal-title">📂 Import Docs, Graphify, Repo Pack & Documents</h3>
+      <h3 class="modal-title">📂 Auto-Scan Project Docs (PRD/ARD/API), Graphify & Importers</h3>
       <button type="button" class="icon-btn" data-close-modal>✕</button>
     </div>
     <div class="modal-body">
       <div class="modal-tabs">
-        <button type="button" class="tab-pill active" data-imp-tab="dir">📁 Local Docs</button>
+        <button type="button" class="tab-pill active" data-imp-tab="smart">⚡ Smart Project Sync</button>
+        <button type="button" class="tab-pill" data-imp-tab="dir">📁 Local Docs</button>
         <button type="button" class="tab-pill" data-imp-tab="graphify">🕸 Graphify / AST</button>
         <button type="button" class="tab-pill" data-imp-tab="pack">📦 Repo Pack</button>
         <button type="button" class="tab-pill" data-imp-tab="doc">📓 Notebook / PDF</button>
@@ -1534,7 +1535,35 @@ function openImportModal() {
         <button type="button" class="tab-pill" data-imp-tab="url">🌐 Web URL</button>
       </div>
 
-      <div id="impTabDir" style="display:flex;flex-direction:column;gap:12px;">
+      <div id="impTabSmart" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">Project or Workspace Directory</label>
+            <input id="syncProjDir" class="input-control" value="." placeholder="/path/to/repo or /path/to/workspace" />
+          </div>
+          <div>
+            <label class="field-label">Target Project Space (blank = repo name)</label>
+            <input id="syncProjName" class="input-control" placeholder="Auto-detected from folder" />
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+            <input type="checkbox" id="syncWorkspaceMode" /> Scan child folders as separate projects
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+            <input type="checkbox" id="syncUseAi" /> Adapt / synthesize with AI
+          </label>
+          <button type="button" class="btn btn-sm" id="btnScanSmartProj">🔍 Scan Project Docs</button>
+        </div>
+        <div id="smartScanSummary" class="muted" style="font-size:12px;">
+          Detects <strong>PRD</strong>, <strong>ARD</strong>, <strong>ADR</strong>, <strong>API.md</strong>, <strong>OpenAPI specs</strong>, <strong>Runbooks</strong>, <strong>Notebooks</strong>, and <strong>Graphify</strong> maps — updating only changed docs incrementally without duplicates.
+        </div>
+        <div id="smartFilesList" style="max-height:240px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:8px;padding:10px;background:var(--bg-input);font-size:12.5px;color:var(--text-muted);">
+          Click <strong>🔍 Scan Project Docs</strong> to inspect detected documentation and folder mapping, or run sync directly.
+        </div>
+      </div>
+
+      <div id="impTabDir" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
         <div class="form-grid-2">
           <div>
             <label class="field-label">Local Project / Docs Directory</label>
@@ -1667,13 +1696,14 @@ function openImportModal() {
     </div>
     <div class="modal-footer">
       <button type="button" class="btn" data-close-modal>Cancel</button>
-      <button type="button" class="btn btn-primary" id="btnRunImport" disabled>Import Selected</button>
+      <button type="button" class="btn btn-primary" id="btnRunImport">Sync & Adapt Project</button>
     </div>
   `);
 
-  let impMode = "dir";
+  let impMode = "smart";
   const runBtn = document.getElementById("btnRunImport");
   const tabMap = {
+    smart: "impTabSmart",
     dir: "impTabDir",
     graphify: "impTabGraphify",
     pack: "impTabPack",
@@ -1682,6 +1712,7 @@ function openImportModal() {
     url: "impTabUrl",
   };
   const labelMap = {
+    smart: "Sync & Adapt Project",
     dir: "Import Selected",
     graphify: "Import Code Graph",
     pack: "Generate Onboarding Pack",
@@ -1699,6 +1730,65 @@ function openImportModal() {
       runBtn.disabled = impMode === "dir" && !document.querySelectorAll(".imp-file-cb:checked").length;
       runBtn.textContent = labelMap[impMode] || "Import";
     });
+  });
+
+  document.getElementById("btnScanSmartProj")?.addEventListener("click", async () => {
+    const dir = document.getElementById("syncProjDir").value.trim() || ".";
+    const proj = document.getElementById("syncProjName").value.trim();
+    const wsMode = document.getElementById("syncWorkspaceMode").checked;
+    const summaryEl = document.getElementById("smartScanSummary");
+    const box = document.getElementById("smartFilesList");
+    box.textContent = "Scanning...";
+    try {
+      const res = await api("/api/import/scan", {
+        method: "POST",
+        body: { directory: dir, project: proj, smart_docs: true, workspace_scan: wsMode },
+      });
+      if (wsMode) {
+        const subs = res.subprojects || [];
+        summaryEl.textContent = `Discovered ${subs.length} project(s) with documentation under ${dir}.`;
+        if (!subs.length) {
+          box.textContent = "No documented child projects found.";
+          return;
+        }
+        box.innerHTML = subs
+          .map(
+            (p) => `
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 4px;border-bottom:1px solid var(--border-subtle);color:var(--text-primary);">
+              <div><strong>${escapeHtml(p.name)}</strong> <span class="muted">(${escapeHtml(p.dir_name)})</span></div>
+              <div class="muted" style="font-size:11.5px;">${p.doc_count} docs • ${escapeHtml(Object.entries(p.counts_by_type || {}).map(([k, v]) => `${k}:${v}`).join(", "))}</div>
+            </div>`
+          )
+          .join("");
+        return;
+      }
+
+      const files = res.files || [];
+      const syn = res.sync_summary || {};
+      if (!proj && res.project_suggestion) {
+        document.getElementById("syncProjName").placeholder = res.project_suggestion;
+      }
+      summaryEl.innerHTML = `Project: <strong>${escapeHtml(res.project_suggestion || "Project")}</strong> • ${files.length} docs found (${syn.new || 0} new, ${syn.updated || 0} updated, ${syn.unchanged || 0} up-to-date)`;
+      if (!files.length) {
+        box.textContent = "No documentation files (PRD, ARD, API, README, Runbook, OpenAPI, .ipynb) found.";
+        return;
+      }
+      box.innerHTML = files
+        .map(
+          (f) => `
+          <label style="display:flex;align-items:center;gap:8px;padding:5px 2px;border-bottom:1px solid var(--border-subtle);color:var(--text-primary);cursor:pointer;">
+            <input type="checkbox" class="smart-file-cb" value="${escapeHtml(f.rel_path)}" ${f.sync_status !== "unchanged" ? "checked" : ""} />
+            <span class="doc-type-badge ${escapeHtml(f.doc_type)}">${escapeHtml(f.doc_type_label)}</span>
+            <code style="font-size:11.5px;">${escapeHtml(f.rel_path)}</code>
+            <span class="muted" style="font-size:11px;">→ ${escapeHtml(f.suggested_folder)}</span>
+            <span class="sync-status-pill ${escapeHtml(f.sync_status)}" style="margin-left:auto;">${escapeHtml(f.sync_status)}</span>
+          </label>`
+        )
+        .join("");
+    } catch (err) {
+      box.textContent = err.message;
+      toast(err.message, "error");
+    }
   });
 
   document.getElementById("btnScanDir").addEventListener("click", async () => {
@@ -1734,6 +1824,31 @@ function openImportModal() {
     runBtn.disabled = true;
     runBtn.textContent = "Importing...";
     try {
+      if (impMode === "smart") {
+        const wsMode = document.getElementById("syncWorkspaceMode").checked;
+        const checked = [...document.querySelectorAll(".smart-file-cb:checked")].map((c) => c.value);
+        const res = await api("/api/import/sync-project", {
+          method: "POST",
+          body: {
+            directory: document.getElementById("syncProjDir").value.trim() || ".",
+            project: document.getElementById("syncProjName").value.trim(),
+            workspace_scan: wsMode,
+            use_ai: document.getElementById("syncUseAi").checked,
+            selected_paths: !wsMode && checked.length ? checked : undefined,
+          },
+        });
+        closeModal();
+        if (wsMode) {
+          toast(`Synced ${res.projects_synced} project(s): +${res.total_created} ~${res.total_updated} =${res.total_skipped}`, "success");
+          const firstId = res.results?.[0]?.index_article?.id || res.results?.[0]?.created?.[0]?.id;
+          await loadBootstrap(firstId);
+        } else {
+          toast(`Adapted '${res.project}': +${res.created.length} created, ~${res.updated.length} updated, =${res.skipped.length} unchanged`, "success");
+          const openId = res.index_article?.id || res.created?.[0]?.id || res.updated?.[0]?.id;
+          await loadBootstrap(openId);
+        }
+        return;
+      }
       if (impMode === "graphify") {
         const res = await api("/api/import/graphify", {
           method: "POST",

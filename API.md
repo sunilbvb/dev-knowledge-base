@@ -1377,6 +1377,11 @@ Stages all changes inside the KB root (`git add .`) and commits them with the gi
 
 ### Graphify, Repo Pack, Rich Documents, Kroki & Git Hook Endpoints
 
+#### `POST /api/import/scan` & `POST /api/import/sync-project`
+
+- **`POST /api/import/scan`** supports `smart_docs: true` (auto-classifying `PRD`, `ARD`, `ADR`, `API.md`, `Runbook`, `Onboarding`, `OpenAPI`, `.ipynb`, `Graphify` into target KB folders and reporting `sync_status`: `new | updated | unchanged`) and `workspace_scan: true` (discovering child project directories).
+- **`POST /api/import/sync-project`** *(Blocked in `--readonly` mode with `403`.)* accepts `{directory, project, workspace_scan, use_ai, selected_paths, dry_run, create_index}` and incrementally creates/updates adapted articles plus a `Project Documentation Map` wiki-link index.
+
 #### `GET /api/graph`
 
 Returns articles, tags, wiki-link edges, and optionally codebase AST / Graphify nodes (`include_code=1`) with `documents` edges linking KB articles to the code files they reference.
@@ -1569,6 +1574,8 @@ Request:
 | `verify_article` | **No** | `article_id` (string) | `review_days` (integer) |
 | `check_drift` | Yes | — | `project_slug` (string), `workspace` (string) |
 | `query_code_graph` | Yes | `query` (string) | `workspace` (string) |
+| `scan_project_docs` | Yes | `directory` (string) | `project` (string) |
+| `sync_project_docs` | **No** | `directory` (string) | `project` (string), `use_ai` (boolean), `workspace_scan` (boolean), `dry_run` (boolean) |
 | `ask_kb` | Yes | `question` (string) | `project_slug` (string), `provider` (string) |
 
 #### `tools/call`

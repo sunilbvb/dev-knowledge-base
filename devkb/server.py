@@ -34,6 +34,7 @@ from devkb.ai import (
     transform_article_with_ai,
 )
 from devkb.importer import (
+    discover_workspace_projects,
     generate_repo_onboarding_pack,
     import_graphify_to_kb,
     import_markdown_files,
@@ -41,6 +42,9 @@ from devkb.importer import (
     import_rich_document,
     import_url_to_kb,
     scan_directory,
+    scan_project_docs,
+    sync_project_docs,
+    sync_workspace_projects,
 )
 from devkb.store import KnowledgeBaseStore
 
@@ -273,6 +277,7 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                 "/api/providers/local-load",
                 "/api/ai/transform",
                 "/api/import/run",
+                "/api/import/sync-project",
                 "/api/import/openapi",
                 "/api/import/url",
                 "/api/import/graphify",
@@ -656,8 +661,47 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                 if not target_dir:
                     self._send_error_json("directory is required")
                     return
+                if data.get("workspace_scan"):
+                    projects = discover_workspace_projects(target_dir)
+                    self._send_json({"workspace": target_dir, "subprojects": projects, "files": []})
+                    return
+                if data.get("smart_docs") and not data.get("include_code"):
+                    res = scan_project_docs(
+                        target_dir,
+                        store=self.store,
+                        project_name=data.get("project") or "",
+                    )
+                    self._send_json(res)
+                    return
                 files = scan_directory(target_dir, include_code=bool(data.get("include_code", False)))
                 self._send_json({"files": files})
+                return
+
+            if path == "/api/import/sync-project":
+                data = self._read_json_body()
+                target_dir = (data.get("directory") or ".").strip()
+                if data.get("workspace_scan"):
+                    res = sync_workspace_projects(
+                        store=self.store,
+                        workspace_dir=target_dir,
+                        use_ai=bool(data.get("use_ai", False)),
+                        provider=data.get("provider"),
+                        model=data.get("model"),
+                        dry_run=bool(data.get("dry_run", False)),
+                    )
+                else:
+                    res = sync_project_docs(
+                        store=self.store,
+                        target_dir=target_dir,
+                        project_name=data.get("project") or "",
+                        use_ai=bool(data.get("use_ai", False)),
+                        provider=data.get("provider"),
+                        model=data.get("model"),
+                        selected_paths=data.get("selected_paths"),
+                        dry_run=bool(data.get("dry_run", False)),
+                        create_index=bool(data.get("create_index", True)),
+                    )
+                self._send_json(res)
                 return
 
             if path == "/api/import/run":

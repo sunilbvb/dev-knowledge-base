@@ -107,6 +107,9 @@ def dump_frontmatter(meta: Dict[str, Any], body: str) -> str:
         "tags",
         "callout",
         "source",
+        "doc_type",
+        "source_path",
+        "source_hash",
         "order",
     ]
     seen = set()
@@ -480,6 +483,9 @@ class KnowledgeBaseStore:
             "tags": meta.get("tags") if isinstance(meta.get("tags"), list) else [],
             "callout": meta.get("callout") if isinstance(meta.get("callout"), dict) else None,
             "source": meta.get("source") or "",
+            "doc_type": meta.get("doc_type") or "",
+            "source_path": meta.get("source_path") or "",
+            "source_hash": meta.get("source_hash") or "",
             "order": int(meta.get("order", 100) or 100),
             "body": body,
             "attachments": attachments,
@@ -614,6 +620,9 @@ class KnowledgeBaseStore:
             "tags": data.get("tags") or [],
             "callout": data.get("callout"),
             "source": data.get("source") or "",
+            "doc_type": data.get("doc_type") or "",
+            "source_path": data.get("source_path") or "",
+            "source_hash": data.get("source_hash") or "",
             "order": int(data.get("order", 100) or 100),
         }
 
@@ -671,6 +680,9 @@ class KnowledgeBaseStore:
             "tags": patch.get("tags", existing["tags"]),
             "callout": patch.get("callout", existing["callout"]),
             "source": patch.get("source", existing.get("source", "")),
+            "doc_type": patch.get("doc_type", existing.get("doc_type", "")),
+            "source_path": patch.get("source_path", existing.get("source_path", "")),
+            "source_hash": patch.get("source_hash", existing.get("source_hash", "")),
             "order": int(patch.get("order", existing["order"])),
         }
 

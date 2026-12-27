@@ -195,6 +195,29 @@ class TestServerAndCLI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(prov_raw)["kroki_url"], "https://kroki.example.com")
 
+        # 10. Smart project doc scan & auto-adapt sync
+        (ws / "PRD.md").write_text("# Sample PRD\n\nCore goals.\n", encoding="utf-8")
+        (ws / "ARD.md").write_text("# Sample ARD\n\nSystem components.\n", encoding="utf-8")
+        status, _, smart_scan_raw = self._req(
+            "/api/import/scan",
+            method="POST",
+            payload={"directory": str(ws), "smart_docs": True, "project": "SampleSvc"},
+        )
+        self.assertEqual(status, 200)
+        scan_data = json.loads(smart_scan_raw)
+        self.assertEqual(scan_data["counts_by_type"].get("PRD"), 1)
+        self.assertEqual(scan_data["counts_by_type"].get("ARD"), 1)
+
+        status, _, sync_raw = self._req(
+            "/api/import/sync-project",
+            method="POST",
+            payload={"directory": str(ws), "project": "SampleSvc", "use_ai": False},
+        )
+        self.assertEqual(status, 200)
+        sync_data = json.loads(sync_raw)
+        self.assertGreaterEqual(len(sync_data["created"]), 2)
+        self.assertIsNotNone(sync_data["index_article"])
+
         site_out = Path(self.tmp.name) / "api-site"
         status, _, site_raw = self._req("/api/build-site", method="POST", payload={"out_dir": str(site_out)})
         self.assertEqual(status, 200)
@@ -256,6 +279,10 @@ class TestServerAndCLI(unittest.TestCase):
         self.assertEqual(cli_main(["--kb", str(cli_kb), "from-graphify", str(ws)]), 0)
         self.assertEqual(cli_main(["--kb", str(cli_kb), "pack", str(ws), "--no-ai"]), 0)
         self.assertEqual(cli_main(["--kb", str(cli_kb), "import-doc", str(nb_file)]), 0)
+        (ws / "PRD.md").write_text("# CLI PRD\n\nGoals.\n", encoding="utf-8")
+        (ws / "API.md").write_text("# CLI API\n\nGET /ping\n", encoding="utf-8")
+        self.assertEqual(cli_main(["--kb", str(cli_kb), "sync-project", str(ws), "--dry-run"]), 0)
+        self.assertEqual(cli_main(["--kb", str(cli_kb), "sync-project", str(ws)]), 0)
 
 
 if __name__ == "__main__":
