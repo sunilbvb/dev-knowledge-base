@@ -83,9 +83,10 @@ Built in [`devkb/static/markdown.js`](devkb/static/markdown.js), the reader pars
 - **Headings (`#` to `####`)** with auto-generated anchor IDs feeding the toggleable **"On This Page" Table of Contents** (`H2` and `H3`).
 - **Callout Banners**: Blockquotes starting with `[!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!IMPORTANT]`, `[!CAUTION]`, `[!INFO]`, or `[!DEPRECATED]` render as styled YouTrack-like callout banners.
 - **Article-Level Callout**: Optional frontmatter `callout: {"type": "info|tip|warning", "text": "..."}` renders above the article body.
-- **Live Mermaid Diagram Rendering**: Fenced `mermaid` blocks render inline as themed SVGs for:
-  - `flowchart` / `graph` (`LR`, `RL`, `TD`, `TB`) with labeled edges and node shapes (`[...]`, `(...)`, `{...}`).
-  - `sequenceDiagram` with `participant` aliases, solid (`->`, `->>`), and dashed (`-->`, `-->>`) arrows.
+- **Live Mermaid & Kroki Diagram Rendering**:
+  - Fenced `mermaid` blocks render offline as themed SVGs for `flowchart` / `graph` (`LR`, `RL`, `TD`, `TB`), `sequenceDiagram`, `stateDiagram` / `stateDiagram-v2`, `classDiagram`, and `erDiagram`.
+  - Fenced `d2`, `plantuml`, `puml`, `graphviz`, `dot`, `excalidraw`, `bpmn`, `c4plantuml`, `structurizr`, `svgbob`, and `pikchr` blocks render via configurable Kroki (`kroki_url`, default `https://kroki.io`) with automatic SVG disk caching in `.devkb/diagram_cache/`.
+- **Interactive Mind Map (`🧠`)**: Toggle a Markmap-style horizontal heading tree at the top of any article; click any node to scroll to that section.
 - **Syntax-Highlighted Code Blocks**: Supports fenced code blocks (including indented blocks inside lists) with token highlighting (strings, comments, keywords, numbers, function calls), language badge, and a one-click **Copy** button.
 - **Wiki-Links & Automatic Backlinks**:
   - Write `[[ENG-A-4330]]` or `[[ENG-A-4330|Non-modal Commit Guide]]` to link to any article.
@@ -120,11 +121,11 @@ Built in [`devkb/static/markdown.js`](devkb/static/markdown.js), the reader pars
 - **Filter Tabs**: Switch between **All Activity**, **Revisions**, **Attachments**, and **Comments**.
 - **Comment Composer**: Post developer notes directly below the timeline.
 
-### 6. Hybrid Search & `Cmd/Ctrl+K` Command Palette
+### 6. Hybrid Search (SQLite FTS5 + Semantic Vectors) & `Cmd/Ctrl+K` Command Palette
 
-- **Hybrid Ranking**: Combines weighted keyword matching (`store.search()`) with vector cosine similarity (`hybrid_search()`):
-  - Keyword weights: exact query in ID (`+12`), exact query in title (`+10`), term in title (`+4`), tags (`+3`), folder (`+2`), body hits (capped at 8 × `0.8`).
-  - Semantic score: cosine similarity × `8.0` against cached vectors in `.devkb/embeddings.json`.
+- **Hybrid Ranking**: Combines **SQLite FTS5 BM25** full-text search (`.devkb/index.db`) and weighted keyword matching (`store.search()`) with vector cosine similarity (`hybrid_search()`):
+  - Keyword weights: exact query in ID (`+12`), exact query in title (`+10`), term in title (`+4`), tags (`+3`), folder (`+2`), body hits + SQLite FTS5 BM25 rank boost.
+  - Semantic score: cosine similarity × `8.0` against chunked vectors in `.devkb/embeddings.json`.
 - **Local Embedding Support with Zero-Config Fallback**:
   - Clicking **Reindex** (or calling `POST /api/search/reindex`) probes your configured Local OpenAI endpoint (e.g., LM Studio `http://localhost:1234/v1/models`) for any model whose ID contains `embed` (such as `nomic-embed-text`) and computes embeddings via `/embeddings`.
   - If no local embedding model is loaded, it seamlessly falls back to a deterministic 128-dimensional local hash vector (`local-hash-128`) built from word tokens and character trigrams.
@@ -150,7 +151,7 @@ DevKB automatically detects models available on your machine without manual conf
 
 ### 8. AI Studio, Vision, Git-Diff Synthesis & AI Assist
 
-- **5 Built-In Article Templates**:
+- **7 Built-In Article Templates**:
   | Template Key | Name | Outline |
   | --- | --- | --- |
   | `how-to` | How-To Guide | Overview / Goal, Prerequisites, Step-by-Step Instructions, Configuration / Code Example, Verification, Related Notes |
@@ -158,6 +159,8 @@ DevKB automatically detects models available on your machine without manual conf
   | `adr` | Architecture Decision (ADR) | Status & Context, Decision Drivers, Considered Options, Chosen Decision, Consequences & Follow-ups |
   | `api-reference` | API / CLI Reference | Overview, Authentication, Endpoints / Commands, Request & Response Examples, Error Handling |
   | `onboarding` | Project Onboarding | Project Purpose, Architecture Overview, Local Setup, Running Tests, Common Workflows |
+  | `prd` | Product Requirements (PRD) | Problem Statement & Goals, User Personas & Stories, Functional Requirements, Non-Functional Requirements, Success Metrics & Milestones, Open Questions |
+  | `ard` | Architecture Requirements (ARD) | System Context & Goals, High-Level Architecture & Diagram, Components & Data Flow, API & Integration Contracts, Security, Reliability & Scale, Risks & Trade-offs |
 - **From Markdown / Prompt / Vision Tab**:
   - Drop or upload `.md`, `.mdx`, `.txt`, `.py`, `.ts`, `.js`, `.go`, `.json`, `.yaml`, `.yml`, or `.rst` files (source capped at 18,000 chars sent to LLM).
   - Attach a screenshot or diagram image (**Vision-to-Article**) — automatically formatted for Ollama (`images`), OpenAI / LM Studio / OpenRouter (`image_url`), Anthropic (`image.source`), and Gemini (`inlineData`).
@@ -183,26 +186,29 @@ DevKB automatically detects models available on your machine without manual conf
 - Displays clickable citation pills below the answer that jump straight to the referenced articles.
 - In `offline` mode, returns formatted excerpts of the top 3 matching articles.
 
-### 10. Project & Documentation Importer
+### 10. Smart Project Sync, Graphify, Repo Pack & Rich Importers
 
-- Recursively scans any local directory (via Web UI or `dev-kb import`) while skipping noisy directories (`.git`, `node_modules`, `__pycache__`, `.venv`, `venv`, `dist`, `build`, `.next`, `.devkb`, `target`, `.idea`, `.vscode`, and hidden folders) and files larger than 512 KB.
-- Supports documentation files (`.md`, `.mdx`, `.txt`, `.rst`) and optionally source/config files (`.py`, `.ts`, `.tsx`, `.js`, `.jsx`, `.go`, `.rs`, `.java`, `.kt`, `.yaml`, `.yml`, `.toml`, `.json`).
-- **Direct Import Mode**: Preserves folder structure, strips leading H1 as the article title, tags articles `["imported", "<ext>"]`.
-- **AI Synthesis Mode (`--ai` / `use_ai: true`)**: Converts each file into a structured KB entry using the chosen template and AI provider (capped at 80 files per scan).
+- **⚡ Smart Project Sync (`./dev-kb sync-project` & **Import Docs** modal)**:
+  - Automatically scans repositories (or entire multi-repo workspaces via `--workspace-scan`) for engineering docs: `PRD.md` → `Product / PRD`, `ARD.md`/`ARCHITECTURE.md`/`RFC-*` → `Architecture / ARD & Design`, `ADR-*` → `Architecture / Decisions (ADR)`, `API.md` & `openapi.*`/`swagger.*` → `API Reference`, `RUNBOOK*` → `Operations / Runbooks`, `README.md`/`CONTRIBUTING.md` → `Getting Started`, `.ipynb` notebooks, and `graphify-out/graph.json`.
+  - Uses SHA-256 `source_hash` tracking to create new articles, update modified docs **in place** (preserving article IDs, comments, attachments, and Activity diffs), skip unchanged files, and auto-generate a `Project Documentation Map` with `[[ID]]` wiki-links.
+- **Graphify / AST Architecture Importer (`from-graphify`)**: Reads `graphify-out/graph.json` when present or falls back to DevKB's built-in Python/JS/TS/Go AST scanner.
+- **Repository Onboarding Pack (`pack`)**: Compresses a repository's file tree and key source/config files (`Repomix`/`Gitingest`-style) into a single Developer Onboarding article.
+- **Notebooks & Documents (`import-doc`)**: Converts `.ipynb` natively (zero dependencies) or `.pdf`, `.docx`, `.pptx`, `.xlsx` via optional `markitdown`.
+- **Directory, OpenAPI & GitHub URL Importers**: Includes manual directory import (`--ai` or verbatim), OpenAPI JSON/YAML spec expansion, and GitHub Issue/PR/blob URL imports (`import-url`).
 
-### 11. Git Sync & Read-Only Hosting Mode
+### 11. Git Sync, Pre-Commit Drift Hook & Read-Only Hosting Mode
 
-- **Built-in Git Sync**: Detects whether your KB directory lives inside a Git repository (`git rev-parse --show-toplevel` and `git status --porcelain .`). Shows a live badge with uncommitted file count in the navigation rail and lets you inspect changed files and run `git add . && git commit -m "<message>"` from the UI.
+- **Built-in Git Sync**: Detects Git repositories (`git rev-parse --show-toplevel` and `git status --porcelain .`), supports `Initialize Git`, `Save Remote`, `Commit KB Changes`, `Push to Origin`, and one-click `🛡 Install Drift Hook` (`./dev-kb install-hook`).
 - **Read-Only Mode (`--readonly`)**:
   - Hides editing, creation, AI Studio, Import, Providers, New Project, and Git Sync controls in the UI, displaying a **Read-Only** badge.
   - Enforced server-side: returns `403 Forbidden` on all mutating endpoints (and on `save: true` AI generation requests) while still allowing browsing, search, Ask KB, exporting, and non-saving AI previews.
-  - Also supported in the MCP server (`dev-kb mcp --readonly`), removing `create_article` and `update_article` from `tools/list` and blocking calls to them.
+  - Also supported in the MCP server (`dev-kb mcp --readonly`), removing write tools (`create_article`, `update_article`, `verify_article`, `sync_project_docs`) from `tools/list` and blocking calls to them.
 
 ### 12. Built-In MCP Server (`dev-kb mcp`)
 
 - Zero-dependency **Model Context Protocol (MCP)** server over **line-delimited JSON-RPC 2.0 `stdin`/`stdout`** (`protocolVersion: "2024-11-05"`).
-- Lets coding agents (Claude Code, Cursor, Antigravity, etc.) search, read, list, create, update, and ask questions against your Knowledge Base.
-- Exposed tools: `search_kb`, `read_article`, `list_articles`, `create_article`, `update_article`, `ask_kb` (see [API.md](API.md#mcp-model-context-protocol-stdio-api) for exact schemas and payloads).
+- Lets coding agents (Claude Code, Cursor, Antigravity, etc.) search, read, create, verify, drift-check, query code blast-radius, and auto-sync project docs.
+- Exposed tools (12 total): `search_kb`, `read_article`, `list_articles`, `create_article`, `update_article`, `ask_kb`, `check_drift`, `verify_article`, `capture_error`, `query_code_graph`, `scan_project_docs`, `sync_project_docs` (see [API.md](API.md#2-mcp-model-context-protocol-stdio-api)).
 
 ### 13. Export & Multi-Page Static Site Generator
 
@@ -211,6 +217,16 @@ DevKB automatically detects models available on your machine without manual conf
 - **Multi-Page Static Site Generator** (`dev-kb build-site --out ./dist-docs`):
   - Generates `index.html` with article cards, `articles/<ID>.html` for every article, `style.css`, client-side live filter input, `search-index.json`, and copies all attachments under `attachments/<ID>/`.
   - Ready to deploy directly to GitHub Pages, Netlify, Cloudflare Pages, or S3.
+
+### 14. Interactive Force-Directed Knowledge Graph
+
+- Force-directed SVG graph (`🕸 Knowledge Graph` modal) supporting drag-to-move nodes, viewport pan & zoom, live filter search, and 1-hop neighborhood highlighting.
+- Toggle **Include Code Modules & Symbols** (`/api/graph?include_code=1`) to overlay `Graphify` / AST code nodes and `documents` edges alongside article `[[ID]]` wiki-links and `#tag` relationships.
+
+### 15. AST-Aware Drift Audit & Verification Freshness
+
+- Articles track `verified_at` and `review_days` freshness (`✓ Verify` button or `./dev-kb verify <ID>`).
+- `./dev-kb check-drift` and the **🛡 Drift Audit** modal verify backticked file paths AND backticked `` `symbol()` `` references against workspace AST symbols alongside overdue review cycles.
 
 ---
 
@@ -420,10 +436,12 @@ server -> cache: SVG Disk Cache
 ```text
 kb/
 ├── .devkb/
-│   ├── config.json         # Workspace settings & AI provider URLs/models (safe to commit)
+│   ├── config.json         # Workspace settings, Kroki URL & AI provider URLs/models (safe to commit)
 │   ├── activity.json       # Revision diffs, activity events, and comments
-│   ├── secrets.json        # Saved Cloud AI API keys (GITIGNORED)
-│   └── embeddings.json     # Cached semantic search vectors (GITIGNORED)
+│   ├── secrets.json        # Saved Cloud AI API keys / locker:// URIs (GITIGNORED)
+│   ├── embeddings.json     # Cached semantic search vectors (GITIGNORED)
+│   ├── index.db            # Cached SQLite FTS5 BM25 search index (GITIGNORED)
+│   └── diagram_cache/      # Cached Kroki SVG diagrams (GITIGNORED)
 └── projects/
     └── <project-slug>/
         ├── project.json    # Project name, slug, ID prefix, description, created_at
@@ -447,11 +465,16 @@ author: "Developer"
 updated_by: "Developer"
 created_at: "2026-12-03T18:39:23Z"
 updated_at: "2026-12-03T18:39:23Z"
+verified_at: "2026-12-28T00:00:00Z"
+review_days: 90
 status: "published"
 visibility: "Visible to article readers"
 tags: ["postgres", "migrations", "runbook"]
 callout: {"type": "warning", "text": "Always test migrations on a staging snapshot first."}
-source: "ai:ollama:llama3.2"
+source: "sync:RUNBOOK.md"
+doc_type: "runbook"
+source_path: "RUNBOOK.md"
+source_hash: "a1b2c3d4e5f67890"
 order: 100
 ---
 ```
@@ -491,11 +514,11 @@ dev-knowledge-base/
 ├── LICENSE                 # MIT License
 ├── devkb/
 │   ├── __init__.py         # Package version (__version__ = "0.1.0")
-│   ├── cli.py              # CLI commands (init, serve, generate, import, import-openapi, import-url, capture, check-drift, verify, list, search, ask, export, doctor, models, build-site, from-git, mcp)
-│   ├── store.py            # Markdown + frontmatter store, tree, backlinks, freshness, Knowledge Graph, dkl locker:// keys, attachments, diffs, git init/commit/push, rich static site builder
-│   ├── ai.py               # Local model discovery, SSE streaming, vision, chunked multi-provider embeddings, drift detector, error log capture, git-diff AI, transforms & cloud providers
-│   ├── importer.py         # Repository, OpenAPI/Swagger & GitHub/web URL importer
-│   ├── mcp.py              # Zero-dependency MCP JSON-RPC 2.0 stdio server (search, read, create, update, ask, check_drift, verify_article, capture_error)
+│   ├── cli.py              # CLI commands (init, serve, generate, import, sync-project, from-graphify, pack, import-doc, import-openapi, import-url, capture, check-drift, install-hook, verify, list, search, ask, export, doctor, models, build-site, from-git, mcp)
+│   ├── store.py            # Markdown + frontmatter store, tree, backlinks, SQLite FTS5, Graphify/AST code graph, freshness, dkl locker:// keys, git hooks/sync, static site builder
+│   ├── ai.py               # Local model discovery, SSE streaming, vision, chunked embeddings, Kroki SVG caching, AST symbol drift detector, error capture, git-diff AI & cloud providers
+│   ├── importer.py         # Smart Project Sync (PRD/ARD/ADR/API/Runbook), multi-repo discovery, Graphify importer, Repo Pack, Notebook/.ipynb & MarkItDown importer, OpenAPI & GitHub URL importer
+│   ├── mcp.py              # Zero-dependency MCP JSON-RPC 2.0 stdio server (search, read, create, update, verify, check_drift, capture_error, query_code_graph, scan_project_docs, sync_project_docs, ask)
 │   ├── server.py           # Pure-stdlib ThreadingHTTPServer REST/SSE API & static SPA server
 │   └── static/             # Zero-build frontend (index.html, styles.css, markdown.js, app.js)
 ├── kb/                     # Default Knowledge Base workspace with starter articles
@@ -520,7 +543,7 @@ python3 -m unittest discover -s tests -v
 - [x] Attachments gallery, lightbox modal (with inline text/JSON/YAML/log preview) & activity/revision history with unified line diffs
 - [x] Verification freshness badges (`✓ Verify`), AST-aware Code-to-Docs Drift Detector (`./dev-kb check-drift`, `./dev-kb install-hook`) & Interactive Force-Directed Knowledge Graph (`Graphify` JSON + Python/JS/TS/Go AST code modules)
 - [x] Local AI auto-discovery (LM Studio & Ollama), one-click LM Studio loading & SSE token streaming
-- [x] Vision-to-Article, Git-diff ADR synthesis (`from-git`), Terminal Error/Log Capture (`capture`), Repo Onboarding Pack (`pack`), Notebook/Office importer (`import-doc`), OpenAPI/Swagger & GitHub URL importers
+- [x] Smart Project Sync (`./dev-kb sync-project`, `--workspace-scan`, Web UI **⚡ Smart Project Sync**) auto-adapting `PRD`, `ARD`, `ADR`, `API.md`, `Runbooks`, `OpenAPI`, and `.ipynb` docs incrementally with SHA-256 hash tracking and auto-generated Documentation Maps
 - [x] SQLite FTS5 BM25 search index (`.devkb/index.db`) + chunked semantic embeddings (`embeddings.json`)
 - [x] OS Keychain `locker://` secret resolution via Dev Keys Locker (`dkl`)
 - [x] Git init / remote / commit / push / pre-commit hook installation directly from the UI

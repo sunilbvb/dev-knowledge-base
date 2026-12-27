@@ -47,6 +47,14 @@
       "action": "Created article",
       "details": "Created in Engineering Playbook/Architecture/Database",
       "timestamp": "2026-12-03T18:39:23Z"
+    },
+    {
+      "id": "evt-7",
+      "article_id": "DEV-A-101",
+      "author": "Developer",
+      "action": "Verified article",
+      "details": "Verified accuracy (review cycle: 90 days)",
+      "timestamp": "2026-12-27T19:00:11Z"
     }
   ],
   "comments": {

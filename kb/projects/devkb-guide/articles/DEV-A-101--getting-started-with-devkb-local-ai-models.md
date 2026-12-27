@@ -5,9 +5,11 @@ project: "DevKB Guide"
 project_slug: "devkb-guide"
 folder: "Getting Started"
 author: "DevKB Team"
-updated_by: "DevKB Team"
+updated_by: "Developer"
 created_at: "2026-12-03T18:39:23Z"
-updated_at: "2026-12-03T18:39:23Z"
+updated_at: "2026-12-27T19:00:11Z"
+verified_at: "2026-12-27T19:00:11Z"
+review_days: 90
 status: "published"
 visibility: "Visible to article readers"
 tags: ["devkb", "ollama", "lm-studio", "ai"]
@@ -54,5 +56,11 @@ You can configure keys either via **AI Providers** in the UI or via environment 
 - `E`: Edit active article
 - `Cmd/Ctrl + S`: Save article while in Split Editor
 - `Esc`: Close modals or search dropdown
+
+## Diagrams, Knowledge Graph & Smart Project Sync
+
+- **Interactive Mind Map (`🧠`)**: Toggle an interactive heading mind map directly from any article's top toolbar.
+- **Knowledge Graph & AST Code Graph**: Open **Knowledge Graph** in the left rail and toggle **Include Code Modules & Symbols** to explore article `[[ID]]` links, `#tags`, and `Graphify` / AST modules interactively.
+- **Smart Project Sync**: Open **Import Docs → ⚡ Smart Project Sync** (or run `./dev-kb sync-project /path/to/repo`) to auto-classify `PRD`, `ARD`, `ADR`, `API.md`, `OpenAPI`, `Runbooks`, and `.ipynb` notebooks incrementally into structured DevKB folders.
 
 See also: [[ENG-A-4330]] for a YouTrack-style how-to example with attachments and revision diffs.

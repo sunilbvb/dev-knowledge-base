@@ -27,12 +27,12 @@ DevKB intentionally has **zero external runtime dependencies** and runs on **Pyt
 
 ## Project Architecture & Where to Contribute
 
-- **`devkb/store.py`**: Markdown + YAML frontmatter persistence, hierarchical tree generation, `[[ID]]` backlinks, folder overviews, attachments, unified diff revision tracking, comments, Git helpers (`git_status` / `git_commit`), HTML/JSON export, and multi-page static site builder.
-- **`devkb/ai.py`**: Local model auto-discovery (`LM Studio`, `Ollama`), one-click LM Studio loading, provider integrations (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`, `Offline`), SSE streaming, vision attachment encoding, Git-diff synthesis, article templates, AI Assist transforms, hybrid semantic search embeddings, and Ask-KB RAG Q&A.
-- **`devkb/importer.py`**: Repository scanning and bulk Markdown/code ingestion.
-- **`devkb/mcp.py`**: Zero-dependency Model Context Protocol (MCP) JSON-RPC 2.0 stdio server.
+- **`devkb/store.py`**: Markdown + YAML frontmatter persistence, hierarchical tree generation, `[[ID]]` backlinks, SQLite FTS5 BM25 search, Graphify/AST codebase graph, verification freshness, `dkl` `locker://` secret resolution, attachments, unified diff revision tracking, Git hooks/sync, and multi-page static site builder.
+- **`devkb/ai.py`**: Local model auto-discovery (`LM Studio`, `Ollama`), one-click LM Studio loading, provider integrations (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`, `Offline`), SSE streaming, vision attachment encoding, Kroki diagram SVG caching, AST-aware drift detector, Git-diff synthesis, error log capture, 7 article templates (`how-to`, `troubleshooting`, `adr`, `api-reference`, `onboarding`, `prd`, `ard`), AI Assist transforms, and hybrid semantic search.
+- **`devkb/importer.py`**: Smart Project Sync (`PRD`/`ARD`/`ADR`/`API.md`/`Runbooks`/`OpenAPI`/`.ipynb`), multi-repo workspace discovery, Graphify importer, Repo Onboarding Pack generator, rich document converter, and GitHub URL importer.
+- **`devkb/mcp.py`**: Zero-dependency Model Context Protocol (MCP) JSON-RPC 2.0 stdio server (12 tools including `query_code_graph`, `scan_project_docs`, and `sync_project_docs`).
 - **`devkb/server.py`**: Pure-stdlib `ThreadingHTTPServer` REST & SSE streaming endpoints, read-only enforcement, and static SPA asset serving.
-- **`devkb/cli.py`**: Command-line subcommands (`init`, `serve`, `generate`, `import`, `list`, `search`, `ask`, `export`, `doctor`, `models`, `build-site`, `from-git`, `mcp`).
+- **`devkb/cli.py`**: Command-line subcommands (`init`, `serve`, `generate`, `import`, `sync-project`, `from-graphify`, `pack`, `import-doc`, `import-openapi`, `import-url`, `capture`, `check-drift`, `install-hook`, `verify`, `list`, `search`, `ask`, `export`, `doctor`, `models`, `build-site`, `from-git`, `mcp`).
 - **`devkb/static/`**: Vanilla ES6 modules (`app.js`, `markdown.js`) and theme variables (`styles.css`).
 
 ---

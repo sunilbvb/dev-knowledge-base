@@ -1557,7 +1557,7 @@ Response:
 
 #### `tools/list`
 
-Returns all 6 tools (in `--readonly` mode, `create_article` and `update_article` are omitted).
+Returns all 12 tools (in `--readonly` mode, write tools `create_article`, `update_article`, `verify_article`, and `sync_project_docs` are omitted).
 
 Request:
 ```json

@@ -50,8 +50,10 @@ Everything lives inside your Knowledge Base root (default `./kb`):
 - `kb/projects/<project-slug>/attachments/<ID>/<filename>` — Uploaded images and files for that article.
 - `kb/.devkb/config.json` — Workspace defaults and AI provider URLs/models (safe to commit).
 - `kb/.devkb/activity.json` — Activity timeline, unified line diffs, and comments.
-- `kb/.devkb/secrets.json` — Saved Cloud AI API keys (**gitignored**).
+- `kb/.devkb/secrets.json` — Saved Cloud AI API keys or `locker://` references (**gitignored**).
 - `kb/.devkb/embeddings.json` — Cached semantic search vectors (**gitignored**).
+- `kb/.devkb/index.db` — Cached SQLite FTS5 BM25 full-text index (**gitignored**).
+- `kb/.devkb/diagram_cache/` — Cached Kroki SVG renders (**gitignored**).
 
 ### How are Article IDs generated?
 Each project has an uppercase prefix (e.g., `ENG` for *Engineering Playbook*, `DEV` for *DevKB Guide*, or a custom prefix you choose when creating the project). New articles are automatically numbered `<PREFIX>-A-101`, `<PREFIX>-A-102`, and so on (always one above the highest existing number in that project).
@@ -65,10 +67,10 @@ Each project has an uppercase prefix (e.g., `ENG` for *Engineering Playbook*, `D
 - **Moving to another project:** The `.md` file and the article's `attachments/<ID>/` directory are moved to the destination project.
 
 ### How does Git Sync work in the UI?
-When your KB folder is inside a Git repository, DevKB shows a **Git Sync** button in the left rail with a badge indicating the number of uncommitted files under the KB root. Clicking it opens a modal showing `git status --porcelain .` and lets you run `git add . && git commit -m "<message>"` directly. Pushing to a remote (`git push`) is intentionally left to your normal Git workflow.
+When your KB folder is inside a Git repository, DevKB shows a **Git Sync** button in the left rail with a badge indicating uncommitted files. Clicking it lets you initialize Git, configure an origin remote, inspect `git status --porcelain .`, commit changes, push to origin, or click **🛡 Install Drift Hook** to add a `.git/hooks/pre-commit` script running `./dev-kb check-drift`.
 
 ### Can I put `.devkb/activity.json` in Git?
-Yes. It is safe to commit and contains only revision events, unified diffs, and comments. Only `.devkb/secrets.json` and `.devkb/embeddings.json` should stay gitignored.
+Yes. It is safe to commit and contains only revision events, unified diffs, and comments. Keep `.devkb/secrets.json`, `.devkb/embeddings.json`, `.devkb/index.db*`, and `.devkb/diagram_cache/` gitignored.
 
 ---
 
@@ -205,8 +207,8 @@ Add this to your client's MCP configuration:
 Use `"mcp", "--readonly"` if you want agents to read and search without modifying articles.
 
 ### What tools does the MCP server expose?
-- **Read-only tools:** `search_kb`, `read_article`, `list_articles`, `ask_kb`
-- **Write tools (hidden when `--readonly` is set):** `create_article`, `update_article`
+- **Read-only tools:** `search_kb`, `read_article`, `list_articles`, `ask_kb`, `check_drift`, `query_code_graph`, `scan_project_docs`, `capture_error` (with `save: false`)
+- **Write tools (hidden when `--readonly` is set):** `create_article`, `update_article`, `verify_article`, `sync_project_docs` (plus `capture_error` with `save: true`)
 
 See [API.md](API.md#2-mcp-model-context-protocol-stdio-api) for full JSON-RPC schemas and example payloads.
 
