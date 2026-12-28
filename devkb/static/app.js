@@ -1553,13 +1553,23 @@ function openImportModal() {
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
             <input type="checkbox" id="syncUseAi" /> Adapt / synthesize with AI
           </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+            <input type="checkbox" id="syncBootstrapMissing" /> Auto-create missing docs from code
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+            <input type="checkbox" id="syncWriteRepoDocs" /> Write missing .md files into repo
+          </label>
           <button type="button" class="btn btn-sm" id="btnScanSmartProj">🔍 Scan Project Docs</button>
         </div>
         <div id="smartScanSummary" class="muted" style="font-size:12px;">
-          Detects <strong>PRD</strong>, <strong>ARD</strong>, <strong>ADR</strong>, <strong>API.md</strong>, <strong>OpenAPI specs</strong>, <strong>Runbooks</strong>, <strong>Notebooks</strong>, and <strong>Graphify</strong> maps — updating only changed docs incrementally without duplicates.
+          Detects existing <strong>PRD</strong>, <strong>ARD</strong>, <strong>ADR</strong>, <strong>API.md</strong>, <strong>OpenAPI specs</strong>, <strong>Runbooks</strong> & <strong>Notebooks</strong> — and detects missing docs that can be auto-generated from your codebase.
         </div>
-        <div id="smartFilesList" style="max-height:240px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:8px;padding:10px;background:var(--bg-input);font-size:12.5px;color:var(--text-muted);">
-          Click <strong>🔍 Scan Project Docs</strong> to inspect detected documentation and folder mapping, or run sync directly.
+        <div id="smartFilesList" style="max-height:180px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:8px;padding:10px;background:var(--bg-input);font-size:12.5px;color:var(--text-muted);">
+          Click <strong>🔍 Scan Project Docs</strong> to inspect detected documentation, missing gaps, and folder mapping.
+        </div>
+        <div id="smartMissingWrap" class="hidden" style="border:1px solid var(--accent-border);border-radius:8px;padding:10px;background:var(--bg-surface);">
+          <div style="font-size:12px;font-weight:600;color:var(--text-strong);margin-bottom:6px;">✨ Missing Docs Detected (Auto-Generate from Codebase Signals)</div>
+          <div id="smartMissingList" style="max-height:140px;overflow-y:auto;font-size:12px;"></div>
         </div>
       </div>
 
@@ -1738,7 +1748,10 @@ function openImportModal() {
     const wsMode = document.getElementById("syncWorkspaceMode").checked;
     const summaryEl = document.getElementById("smartScanSummary");
     const box = document.getElementById("smartFilesList");
+    const missWrap = document.getElementById("smartMissingWrap");
+    const missBox = document.getElementById("smartMissingList");
     box.textContent = "Scanning...";
+    missWrap?.classList.add("hidden");
     try {
       const res = await api("/api/import/scan", {
         method: "POST",
@@ -1746,9 +1759,9 @@ function openImportModal() {
       });
       if (wsMode) {
         const subs = res.subprojects || [];
-        summaryEl.textContent = `Discovered ${subs.length} project(s) with documentation under ${dir}.`;
+        summaryEl.textContent = `Discovered ${subs.length} project(s) under ${dir}.`;
         if (!subs.length) {
-          box.textContent = "No documented child projects found.";
+          box.textContent = "No documented or code-bearing child projects found.";
           return;
         }
         box.innerHTML = subs
@@ -1756,7 +1769,7 @@ function openImportModal() {
             (p) => `
             <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 4px;border-bottom:1px solid var(--border-subtle);color:var(--text-primary);">
               <div><strong>${escapeHtml(p.name)}</strong> <span class="muted">(${escapeHtml(p.dir_name)})</span></div>
-              <div class="muted" style="font-size:11.5px;">${p.doc_count} docs • ${escapeHtml(Object.entries(p.counts_by_type || {}).map(([k, v]) => `${k}:${v}`).join(", "))}</div>
+              <div class="muted" style="font-size:11.5px;">${p.doc_count} docs${p.missing_count ? ` • ${p.missing_count} missing` : ""} • ${escapeHtml(Object.entries(p.counts_by_type || {}).map(([k, v]) => `${k}:${v}`).join(", "))}</div>
             </div>`
           )
           .join("");
@@ -1764,27 +1777,48 @@ function openImportModal() {
       }
 
       const files = res.files || [];
+      const missing = res.missing_docs || [];
       const syn = res.sync_summary || {};
       if (!proj && res.project_suggestion) {
         document.getElementById("syncProjName").placeholder = res.project_suggestion;
       }
-      summaryEl.innerHTML = `Project: <strong>${escapeHtml(res.project_suggestion || "Project")}</strong> • ${files.length} docs found (${syn.new || 0} new, ${syn.updated || 0} updated, ${syn.unchanged || 0} up-to-date)`;
+      summaryEl.innerHTML = `Project: <strong>${escapeHtml(res.project_suggestion || "Project")}</strong> • ${files.length} docs found (${syn.new || 0} new, ${syn.updated || 0} updated, ${syn.unchanged || 0} up-to-date) • ${missing.length} missing gap(s)`;
       if (!files.length) {
-        box.textContent = "No documentation files (PRD, ARD, API, README, Runbook, OpenAPI, .ipynb) found.";
-        return;
+        box.textContent = missing.length
+          ? "No existing doc files found — ready to auto-generate missing docs from code below!"
+          : "No documentation or source files found in this directory.";
+      } else {
+        box.innerHTML = files
+          .map(
+            (f) => `
+            <label style="display:flex;align-items:center;gap:8px;padding:5px 2px;border-bottom:1px solid var(--border-subtle);color:var(--text-primary);cursor:pointer;">
+              <input type="checkbox" class="smart-file-cb" value="${escapeHtml(f.rel_path)}" ${f.sync_status !== "unchanged" ? "checked" : ""} />
+              <span class="doc-type-badge ${escapeHtml(f.doc_type)}">${escapeHtml(f.doc_type_label)}</span>
+              <code style="font-size:11.5px;">${escapeHtml(f.rel_path)}</code>
+              <span class="muted" style="font-size:11px;">→ ${escapeHtml(f.suggested_folder)}</span>
+              <span class="sync-status-pill ${escapeHtml(f.sync_status)}" style="margin-left:auto;">${escapeHtml(f.sync_status)}</span>
+            </label>`
+          )
+          .join("");
       }
-      box.innerHTML = files
-        .map(
-          (f) => `
-          <label style="display:flex;align-items:center;gap:8px;padding:5px 2px;border-bottom:1px solid var(--border-subtle);color:var(--text-primary);cursor:pointer;">
-            <input type="checkbox" class="smart-file-cb" value="${escapeHtml(f.rel_path)}" ${f.sync_status !== "unchanged" ? "checked" : ""} />
-            <span class="doc-type-badge ${escapeHtml(f.doc_type)}">${escapeHtml(f.doc_type_label)}</span>
-            <code style="font-size:11.5px;">${escapeHtml(f.rel_path)}</code>
-            <span class="muted" style="font-size:11px;">→ ${escapeHtml(f.suggested_folder)}</span>
-            <span class="sync-status-pill ${escapeHtml(f.sync_status)}" style="margin-left:auto;">${escapeHtml(f.sync_status)}</span>
-          </label>`
-        )
-        .join("");
+
+      if (missing.length && missWrap && missBox) {
+        missWrap.classList.remove("hidden");
+        const bootCb = document.getElementById("syncBootstrapMissing");
+        if (bootCb && !files.length) bootCb.checked = true;
+        missBox.innerHTML = missing
+          .map(
+            (m) => `
+            <label style="display:flex;align-items:center;gap:8px;padding:5px 2px;border-bottom:1px solid var(--border-subtle);color:var(--text-primary);cursor:pointer;">
+              <input type="checkbox" class="missing-doc-cb" value="${escapeHtml(m.doc_type)}" ${m.recommended ? "checked" : ""} />
+              <span class="doc-type-badge ${escapeHtml(m.doc_type)}">${escapeHtml(m.doc_type_label)}</span>
+              <code style="font-size:11.5px;">${escapeHtml(m.target_repo_file)}</code>
+              <span class="muted" style="font-size:11px;">→ ${escapeHtml(m.suggested_folder)}</span>
+              <span class="muted" style="margin-left:auto;font-size:11px;">${escapeHtml(m.reason)}</span>
+            </label>`
+          )
+          .join("");
+      }
     } catch (err) {
       box.textContent = err.message;
       toast(err.message, "error");
@@ -1827,6 +1861,9 @@ function openImportModal() {
       if (impMode === "smart") {
         const wsMode = document.getElementById("syncWorkspaceMode").checked;
         const checked = [...document.querySelectorAll(".smart-file-cb:checked")].map((c) => c.value);
+        const missingChecked = [...document.querySelectorAll(".missing-doc-cb:checked")].map((c) => c.value);
+        const bootstrapChecked = document.getElementById("syncBootstrapMissing")?.checked;
+        const writeRepo = document.getElementById("syncWriteRepoDocs")?.checked || false;
         const res = await api("/api/import/sync-project", {
           method: "POST",
           body: {
@@ -1835,15 +1872,19 @@ function openImportModal() {
             workspace_scan: wsMode,
             use_ai: document.getElementById("syncUseAi").checked,
             selected_paths: !wsMode && checked.length ? checked : undefined,
+            bootstrap_missing: bootstrapChecked || missingChecked.length > 0 ? true : undefined,
+            selected_missing: !wsMode && missingChecked.length ? missingChecked : undefined,
+            write_repo_docs: writeRepo,
           },
         });
         closeModal();
         if (wsMode) {
-          toast(`Synced ${res.projects_synced} project(s): +${res.total_created} ~${res.total_updated} =${res.total_skipped}`, "success");
+          toast(`Synced ${res.projects_synced} project(s): +${res.total_created} (bootstrapped ${res.total_bootstrapped || 0})`, "success");
           const firstId = res.results?.[0]?.index_article?.id || res.results?.[0]?.created?.[0]?.id;
           await loadBootstrap(firstId);
         } else {
-          toast(`Adapted '${res.project}': +${res.created.length} created, ~${res.updated.length} updated, =${res.skipped.length} unchanged`, "success");
+          const bootCount = (res.bootstrapped || []).length;
+          toast(`Adapted '${res.project}': +${res.created.length} created (${bootCount} bootstrapped), ~${res.updated.length} updated`, "success");
           const openId = res.index_article?.id || res.created?.[0]?.id || res.updated?.[0]?.id;
           await loadBootstrap(openId);
         }

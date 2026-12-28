@@ -894,6 +894,399 @@ def _index_existing_project_sources(store: KnowledgeBaseStore, project_name: str
     return by_source
 
 
+def _extract_repo_signals(root: Path, store: Optional[KnowledgeBaseStore] = None) -> Dict[str, Any]:
+    """Extract factual manifests, code modules, API/CLI endpoints, env vars, and ops files from a repo."""
+    manifests: List[str] = []
+    deps: List[str] = []
+    scripts: Dict[str, str] = {}
+    description = ""
+
+    pkg_path = root / "package.json"
+    if pkg_path.is_file():
+        manifests.append("package.json")
+        try:
+            pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(pkg, dict):
+                description = str(pkg.get("description") or "")
+                for k, v in (pkg.get("scripts") or {}).items():
+                    scripts[f"npm run {k}"] = str(v)
+                deps.extend(list((pkg.get("dependencies") or {}).keys())[:25])
+                deps.extend(list((pkg.get("devDependencies") or {}).keys())[:15])
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    pyproj = root / "pyproject.toml"
+    if pyproj.is_file():
+        manifests.append("pyproject.toml")
+        try:
+            txt = pyproj.read_text(encoding="utf-8", errors="replace")
+            m_desc = re.search(r'^\s*description\s*=\s*["\']([^"\']+)["\']', txt, re.M)
+            if m_desc and not description:
+                description = m_desc.group(1)
+            for m_scr in re.finditer(r'^\s*([a-zA-Z0-9_-]+)\s*=\s*["\']([^"\']+:[^"\']+)["\']', txt, re.M):
+                scripts[m_scr.group(1)] = m_scr.group(2)
+        except OSError:
+            pass
+
+    req_txt = root / "requirements.txt"
+    if req_txt.is_file():
+        manifests.append("requirements.txt")
+        try:
+            for ln in req_txt.read_text(encoding="utf-8", errors="replace").splitlines()[:30]:
+                ln = ln.strip()
+                if ln and not ln.startswith("#"):
+                    deps.append(re.split(r"[=<>!~]", ln, maxsplit=1)[0].strip())
+        except OSError:
+            pass
+
+    for mf in ("go.mod", "Cargo.toml", "pom.xml", "build.gradle", "Dockerfile", "docker-compose.yml", "docker-compose.yaml", "Makefile"):
+        if (root / mf).is_file():
+            manifests.append(mf)
+
+    workflows: List[str] = []
+    wf_dir = root / ".github" / "workflows"
+    if wf_dir.is_dir():
+        workflows = sorted(f.name for f in wf_dir.iterdir() if f.is_file() and f.suffix.lower() in (".yml", ".yaml"))
+
+    env_vars: List[str] = []
+    for env_name in (".env.example", ".env.sample", ".env.template"):
+        ep = root / env_name
+        if ep.is_file():
+            manifests.append(env_name)
+            try:
+                for ln in ep.read_text(encoding="utf-8", errors="replace").splitlines():
+                    ln = ln.strip()
+                    if ln and not ln.startswith("#") and "=" in ln:
+                        env_vars.append(ln.split("=", 1)[0].strip())
+            except OSError:
+                pass
+
+    routes: List[str] = []
+    cli_cmds: List[str] = []
+    code_files: List[str] = []
+    test_files: List[str] = []
+    languages: Dict[str, int] = {}
+
+    route_patterns = [
+        re.compile(r'@\w+\.(get|post|put|patch|delete)\(\s*["\']([^"\']+)["\']', re.I),
+        re.compile(r'\b(?:app|router)\.(get|post|put|patch|delete)\(\s*["\']([^"\']+)["\']', re.I),
+        re.compile(r'path\s*==\s*["\'](/api/[^"\']+)["\']'),
+        re.compile(r'HandleFunc\(\s*["\']([^"\']+)["\']'),
+    ]
+    env_pat = re.compile(r'(?:os\.environ(?:\.get)?\(|os\.getenv\(|process\.env\.)["\']?([A-Z][A-Z0-9_]{2,})')
+    cli_pat = re.compile(r'add_parser\(\s*["\']([a-zA-Z0-9_-]+)["\']')
+
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(
+            d for d in dirs if d not in IGNORED_DIRS and not d.startswith(".") and not (Path(current) / d / ".devkb").is_dir()
+        )
+        for fname in sorted(files):
+            fpath = Path(current) / fname
+            ext = fpath.suffix.lower()
+            if ext not in CODE_EXTENSIONS and ext not in (".sql", ".sh"):
+                continue
+            rel = str(fpath.relative_to(root)).replace("\\", "/")
+            if "test" in rel.lower() or rel.startswith("tests/"):
+                test_files.append(rel)
+            else:
+                code_files.append(rel)
+            languages[ext.lstrip(".")] = languages.get(ext.lstrip("."), 0) + 1
+            if len(code_files) + len(test_files) > 120:
+                continue
+            try:
+                if fpath.stat().st_size > 200_000:
+                    continue
+                txt = fpath.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for pat in route_patterns:
+                for m in pat.finditer(txt):
+                    if m.lastindex == 2:
+                        routes.append(f"{m.group(1).upper()} {m.group(2)} (`{rel}`)")
+                    else:
+                        routes.append(f"{m.group(1)} (`{rel}`)")
+            for m in env_pat.finditer(txt):
+                env_vars.append(m.group(1))
+            for m in cli_pat.finditer(txt):
+                cli_cmds.append(m.group(1))
+
+    code_graph = {"source": "ast-scanner", "nodes": [], "edges": []}
+    if store is not None:
+        try:
+            code_graph = store.build_code_graph(root)
+        except Exception:
+            pass
+
+    return {
+        "description": description,
+        "manifests": manifests,
+        "dependencies": sorted(set(deps))[:30],
+        "scripts": scripts,
+        "workflows": workflows,
+        "env_vars": sorted(set(env_vars))[:30],
+        "routes": list(dict.fromkeys(routes))[:30],
+        "cli_commands": list(dict.fromkeys(cli_cmds))[:25],
+        "code_files": code_files[:60],
+        "test_files": test_files[:30],
+        "languages": languages,
+        "code_graph": code_graph,
+    }
+
+
+def _build_missing_doc_markdown(doc_type: str, project_name: str, signals: Dict[str, Any]) -> Dict[str, Any]:
+    """Build grounded deterministic Markdown when a project lacks core documentation."""
+    langs = ", ".join(f"`.{k}` ({v})" for k, v in sorted(signals["languages"].items(), key=lambda x: -x[1])[:6]) or "none detected"
+    manifests = ", ".join(f"`{m}`" for m in signals["manifests"]) or "none detected"
+    modules = [n for n in (signals.get("code_graph") or {}).get("nodes", []) if n.get("kind") == "module" or n.get("type") == "code"][:20]
+    edges = (signals.get("code_graph") or {}).get("edges", [])[:25]
+
+    if doc_type == "onboarding":
+        title = f"{project_name} — Onboarding & Developer Setup"
+        lines = [
+            f"## Project Overview\n\n{signals['description'] or f'Developer onboarding guide generated from the `{project_name}` codebase.'}\n",
+            f"- **Detected Manifests:** {manifests}",
+            f"- **Languages:** {langs}",
+            f"- **Source Files Scanned:** {len(signals['code_files'])} | **Test Files:** {len(signals['test_files'])}\n",
+            "## Dependencies & Stack\n",
+            (", ".join(f"`{d}`" for d in signals["dependencies"]) if signals["dependencies"] else "- Uses standard library / local modules.") + "\n",
+            "## Scripts & Running Locally\n",
+        ]
+        if signals["scripts"]:
+            for cmd, target in list(signals["scripts"].items())[:12]:
+                lines.append(f"- `{cmd}` → `{target}`")
+        else:
+            lines.append("- Inspect project entrypoints: " + (", ".join(f"`{f}`" for f in signals["code_files"][:6]) or "`main`"))
+        if signals["test_files"]:
+            lines.append("\n## Tests\n")
+            for tf in signals["test_files"][:10]:
+                lines.append(f"- `{tf}`")
+        if signals["env_vars"]:
+            lines.append("\n## Environment Variables\n")
+            for ev in signals["env_vars"][:15]:
+                lines.append(f"- `{ev}`")
+        return {
+            "title": title,
+            "folder": "Getting Started",
+            "tags": ["onboarding", "setup", "auto-generated"],
+            "callout": {"type": "info", "text": "Auto-generated from codebase manifests and AST scan. Review & refine as needed."},
+            "body": "\n".join(lines).strip() + "\n",
+        }
+
+    if doc_type == "ard":
+        title = f"{project_name} — Architecture Requirements (ARD)"
+        lines = [
+            "## System Context & Goals\n",
+            f"{signals['description'] or f'High-level architecture extracted from `{project_name}` source modules and dependency edges.'}\n",
+            "## High-Level Module Graph\n",
+        ]
+        if modules:
+            lines.append("```mermaid\nflowchart LR")
+            shown_edges = [e for e in edges if e.get("type") in ("imports", "calls")][:14]
+            if shown_edges:
+                id_map = {n["id"]: re.sub(r"[^a-zA-Z0-9_]", "_", n["label"]) for n in modules}
+                for e in shown_edges:
+                    s_lbl = e["source"].replace("code:", "")
+                    t_lbl = e["target"].replace("code:", "")
+                    s_id = id_map.get(e["source"], re.sub(r"[^a-zA-Z0-9_]", "_", s_lbl))
+                    t_id = id_map.get(e["target"], re.sub(r"[^a-zA-Z0-9_]", "_", t_lbl))
+                    lines.append(f'  {s_id}["{s_lbl}"] --> {t_id}["{t_lbl}"]')
+            else:
+                for n in modules[:10]:
+                    nid = re.sub(r"[^a-zA-Z0-9_]", "_", n["label"])
+                    lines.append(f'  {nid}["{n["label"]}"]')
+            lines.append("```\n")
+        lines.append("## Components & Key Symbols\n")
+        lines.append("| Module | Detected Symbols / Exports |")
+        lines.append("| --- | --- |")
+        for n in modules[:15]:
+            syms = ", ".join(f"`{s}`" for s in (n.get("symbols") or [])[:6]) or "—"
+            lines.append(f"| `{n.get('file') or n['label']}` | {syms} |")
+        if not modules:
+            for cf in signals["code_files"][:12]:
+                lines.append(f"| `{cf}` | — |")
+        lines.append("\n## Trade-offs & Verification Notes\n\n- Verify component boundaries, persistence guarantees, and scaling limits with the owning team.\n")
+        return {
+            "title": title,
+            "folder": "Architecture / ARD & Design",
+            "tags": ["ard", "architecture", "auto-generated"],
+            "callout": {"type": "info", "text": "Auto-generated ARD from codebase AST & dependency graph. Review architectural constraints."},
+            "body": "\n".join(lines).strip() + "\n",
+        }
+
+    if doc_type == "api":
+        title = f"{project_name} — API & CLI Reference"
+        lines = ["## Detected Endpoints & Commands\n"]
+        if signals["routes"]:
+            lines.append("### HTTP / API Routes\n")
+            for r in signals["routes"]:
+                lines.append(f"- `{r}`")
+            lines.append("")
+        if signals["cli_commands"]:
+            lines.append("### CLI Subcommands\n")
+            for c in signals["cli_commands"]:
+                lines.append(f"- `{c}`")
+            lines.append("")
+        if not signals["routes"] and not signals["cli_commands"]:
+            lines.append("- No explicit HTTP routes or CLI subcommands were matched; inspect exported module functions directly.\n")
+        lines.append("## Authentication & Error Handling\n\n- Document required headers/tokens and status codes for each interface.\n")
+        return {
+            "title": title,
+            "folder": "API Reference",
+            "tags": ["api", "reference", "auto-generated"],
+            "callout": {"type": "info", "text": "Auto-generated API/CLI surface inventory from source files."},
+            "body": "\n".join(lines).strip() + "\n",
+        }
+
+    if doc_type == "runbook":
+        title = f"{project_name} — Operations & Runbook"
+        lines = [
+            "## Runtime & Deployment Artifacts\n",
+            f"- **Manifests / Containers:** {manifests}",
+            f"- **CI Workflows:** {', '.join(f'`{w}`' for w in signals['workflows']) or 'none detected'}\n",
+            "## Environment Configuration\n",
+        ]
+        if signals["env_vars"]:
+            lines.append("| Variable | Purpose / Default |\n| --- | --- |")
+            for ev in signals["env_vars"][:20]:
+                lines.append(f"| `{ev}` | *(document required value)* |")
+        else:
+            lines.append("- No explicit `ENV` keys detected in `.env.example` or source.")
+        lines.append("\n## Incident Triage Checklist\n\n1. Check service logs and health endpoints.\n2. Verify environment variables and external service connectivity.\n3. Run test suite before rolling back or hotfixing.\n")
+        return {
+            "title": title,
+            "folder": "Operations / Runbooks",
+            "tags": ["runbook", "operations", "auto-generated"],
+            "callout": {"type": "info", "text": "Auto-generated operational runbook from Docker/CI/env signals."},
+            "body": "\n".join(lines).strip() + "\n",
+        }
+
+    # PRD (Draft / Review Needed)
+    title = f"{project_name} — Product Requirements (PRD Draft)"
+    lines = [
+        "## Problem Statement & Observed Scope\n",
+        f"{signals['description'] or f'Reverse-engineered product specification draft derived from `{project_name}` routes, CLI commands, and modules.'}\n",
+        "## Observed Capabilities\n",
+    ]
+    for r in signals["routes"][:10]:
+        lines.append(f"- API endpoint: `{r}`")
+    for c in signals["cli_commands"][:10]:
+        lines.append(f"- CLI capability: `{c}`")
+    if not signals["routes"] and not signals["cli_commands"]:
+        for f in signals["code_files"][:8]:
+            lines.append(f"- Module `{f}`")
+    lines.append("\n## Open Questions & Non-Functional Requirements\n\n- Confirm target user personas, SLAs, and product success metrics with stakeholders.\n")
+    return {
+        "title": title,
+        "folder": "Product / PRD",
+        "tags": ["prd", "draft", "auto-generated"],
+        "callout": {"type": "warning", "text": "[REVIEW NEEDED] Reverse-engineered PRD draft from code — validate business goals with product owners."},
+        "body": "\n".join(lines).strip() + "\n",
+    }
+
+
+def _detect_missing_docs(
+    root: Path,
+    discovered: List[Dict[str, Any]],
+    store: Optional[KnowledgeBaseStore],
+    project_name: str,
+    signals: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Identify missing core documentation categories (Onboarding, ARD, API, Runbook, PRD) with code evidence."""
+    has_code = bool(signals["code_files"] or signals["manifests"] or signals["test_files"])
+    if not has_code:
+        return []
+
+    found_types = {d["doc_type"] for d in discovered}
+    existing_kb_types = set()
+    existing_gen_map: Dict[str, Dict[str, Any]] = {}
+    if store is not None:
+        p_slug = slugify(project_name)
+        for art in store.list_articles(project_slug=p_slug):
+            sp = art.get("source_path") or ""
+            dt = (art.get("doc_type") or "").lower()
+            if sp == "__devkb_project_map__":
+                continue
+            if sp.startswith("__generated__:"):
+                gen_key = sp.split(":", 1)[1].strip()
+                existing_gen_map[gen_key] = art
+                existing_kb_types.add(gen_key)
+            elif dt:
+                existing_kb_types.add(dt)
+
+    present = found_types | existing_kb_types
+    gaps: List[Dict[str, Any]] = []
+
+    candidates = [
+        {
+            "doc_type": "onboarding",
+            "doc_type_label": "Onboarding",
+            "target_repo_file": "README.md",
+            "suggested_folder": "Getting Started",
+            "suggested_template": "onboarding",
+            "recommended": True,
+            "condition": "onboarding" not in present,
+            "reason": f"No README/Onboarding doc found ({len(signals['code_files'])} code files, manifests: {', '.join(signals['manifests'][:3]) or 'none'})",
+        },
+        {
+            "doc_type": "ard",
+            "doc_type_label": "ARD",
+            "target_repo_file": "ARD.md",
+            "suggested_folder": "Architecture / ARD & Design",
+            "suggested_template": "ard",
+            "recommended": True,
+            "condition": "ard" not in present and "code_graph" not in present,
+            "reason": f"No ARD/Architecture doc found ({len((signals.get('code_graph') or {}).get('nodes', []))} AST/Graph nodes detected)",
+        },
+        {
+            "doc_type": "api",
+            "doc_type_label": "API",
+            "target_repo_file": "API.md",
+            "suggested_folder": "API Reference",
+            "suggested_template": "api-reference",
+            "recommended": bool(signals["routes"] or signals["cli_commands"]),
+            "condition": ("api" not in present and "spec" not in present) and (bool(signals["routes"] or signals["cli_commands"]) or not discovered),
+            "reason": (
+                f"Detected {len(signals['routes'])} route(s) & {len(signals['cli_commands'])} CLI command(s) without API.md"
+                if (signals["routes"] or signals["cli_commands"])
+                else "No API/Interface reference found"
+            ),
+        },
+        {
+            "doc_type": "runbook",
+            "doc_type_label": "Runbook",
+            "target_repo_file": "RUNBOOK.md",
+            "suggested_folder": "Operations / Runbooks",
+            "suggested_template": "troubleshooting",
+            "recommended": bool(signals["env_vars"] or signals["workflows"] or any(m in signals["manifests"] for m in ("Dockerfile", "docker-compose.yml", "docker-compose.yaml", "Makefile"))),
+            "condition": "runbook" not in present,
+            "reason": (
+                f"Detected runtime signals ({len(signals['env_vars'])} env var(s), {len(signals['workflows'])} workflow(s)) without Runbook"
+                if (signals["env_vars"] or signals["workflows"])
+                else "No operational Runbook found"
+            ),
+        },
+        {
+            "doc_type": "prd",
+            "doc_type_label": "PRD",
+            "target_repo_file": "PRD.md",
+            "suggested_folder": "Product / PRD",
+            "suggested_template": "prd",
+            "recommended": False,
+            "condition": "prd" not in present,
+            "reason": "No PRD found — can reverse-engineer a [REVIEW NEEDED] draft from routes & features",
+        },
+    ]
+
+    for c in candidates:
+        if not c.pop("condition"):
+            continue
+        if (root / c["target_repo_file"]).exists():
+            continue
+        c["existing_article_id"] = existing_gen_map.get(c["doc_type"], {}).get("id")
+        gaps.append(c)
+    return gaps
+
+
 def scan_project_docs(
     target_dir: str | Path,
     store: Optional[KnowledgeBaseStore] = None,
@@ -1002,17 +1395,30 @@ def scan_project_docs(
         counts_by_type[d["doc_type_label"]] = counts_by_type.get(d["doc_type_label"], 0) + 1
         sync_summary[d["sync_status"]] = sync_summary.get(d["sync_status"], 0) + 1
 
+    signals = _extract_repo_signals(root, store=store)
+    missing_docs = _detect_missing_docs(root, discovered, store, resolved_project, signals)
+
     return {
         "directory": str(root),
         "project_suggestion": resolved_project,
         "files": discovered,
         "counts_by_type": counts_by_type,
         "sync_summary": sync_summary,
+        "missing_docs": missing_docs,
+        "code_signals": {
+            "code_files_count": len(signals["code_files"]),
+            "test_files_count": len(signals["test_files"]),
+            "routes_count": len(signals["routes"]),
+            "cli_commands_count": len(signals["cli_commands"]),
+            "env_vars_count": len(signals["env_vars"]),
+            "manifests": signals["manifests"],
+            "languages": signals["languages"],
+        },
     }
 
 
 def discover_workspace_projects(workspace_dir: str | Path, max_projects: int = 25) -> List[Dict[str, Any]]:
-    """Scan a parent workspace directory to locate individual codebases/projects containing documentation."""
+    """Scan a parent workspace directory to locate individual codebases/projects containing documentation or code."""
     root = Path(workspace_dir).expanduser().resolve()
     if not root.exists() or not root.is_dir():
         raise FileNotFoundError(f"Directory does not exist: {root}")
@@ -1025,10 +1431,11 @@ def discover_workspace_projects(workspace_dir: str | Path, max_projects: int = 2
         if (entry / ".devkb").is_dir() and not (entry / "devkb").is_dir() and not (entry / "package.json").is_file():
             continue
         markers = [m for m in sorted(PROJECT_MARKERS) if (entry / m).exists()]
-        if not markers:
+        has_code_dir = any((entry / d).is_dir() for d in ("src", "app", "lib", "pkg", "cmd", "tests"))
+        if not markers and not has_code_dir:
             continue
         scan = scan_project_docs(entry, max_files=60)
-        if not scan["files"]:
+        if not scan["files"] and not scan["missing_docs"]:
             continue
         candidates.append(
             {
@@ -1037,6 +1444,7 @@ def discover_workspace_projects(workspace_dir: str | Path, max_projects: int = 2
                 "path": str(entry),
                 "markers": markers[:6],
                 "doc_count": len(scan["files"]),
+                "missing_count": len(scan["missing_docs"]),
                 "counts_by_type": scan["counts_by_type"],
             }
         )
@@ -1133,8 +1541,11 @@ def sync_project_docs(
     dry_run: bool = False,
     create_index: bool = True,
     include_openapi: bool = True,
+    bootstrap_missing: Optional[bool] = None,
+    selected_missing: Optional[List[str]] = None,
+    write_repo_docs: bool = False,
 ) -> Dict[str, Any]:
-    """Scan a project for PRD, ARD, ADR, API.md, Runbooks, OpenAPI & notebooks and adapt DevKB incrementally."""
+    """Scan a project for PRD, ARD, ADR, API.md, Runbooks, OpenAPI & notebooks and bootstrap missing docs when absent."""
     scan = scan_project_docs(target_dir, store=store, project_name=project_name)
     root = Path(scan["directory"])
     resolved_project = scan["project_suggestion"]
@@ -1144,9 +1555,20 @@ def sync_project_docs(
         selected_set = {str(Path(p).resolve()) if Path(p).is_absolute() else p.replace("\\", "/") for p in selected_paths}
         files = [f for f in files if f["path"] in selected_set or f["rel_path"] in selected_set]
 
+    # Auto-enable missing-doc bootstrapping when the repo has no docs at all (unless explicitly disabled)
+    should_bootstrap = bootstrap_missing if bootstrap_missing is not None else (len(scan["files"]) == 0)
+    missing_list = scan.get("missing_docs") or []
+    if selected_missing is not None:
+        sel_m = {m.lower().strip() for m in selected_missing}
+        missing_to_create = [m for m in missing_list if m["doc_type"] in sel_m]
+    else:
+        missing_to_create = [m for m in missing_list if m.get("recommended")]
+
     created: List[Dict[str, Any]] = []
     updated: List[Dict[str, Any]] = []
     skipped: List[Dict[str, Any]] = []
+    bootstrapped: List[Dict[str, Any]] = []
+    repo_files_written: List[str] = []
     plan: List[Dict[str, Any]] = []
 
     for item in files:
@@ -1310,16 +1732,96 @@ def sync_project_docs(
             )
             created.append(art)
 
+    if should_bootstrap and missing_to_create:
+        for gap in missing_to_create:
+            plan.append(
+                {
+                    "rel_path": gap["target_repo_file"],
+                    "doc_type": gap["doc_type"],
+                    "doc_type_label": gap["doc_type_label"],
+                    "folder": gap["suggested_folder"],
+                    "template": gap["suggested_template"],
+                    "action": "bootstrap",
+                    "existing_article_id": gap.get("existing_article_id"),
+                }
+            )
+        if not dry_run:
+            signals = _extract_repo_signals(root, store=store)
+            for gap in missing_to_create:
+                if gap.get("existing_article_id"):
+                    continue
+                dt = gap["doc_type"]
+                det = _build_missing_doc_markdown(dt, resolved_project, signals)
+                title = det["title"]
+                folder = det["folder"]
+                tags = det["tags"]
+                callout = det.get("callout")
+                body = det["body"]
+                src_label = f"bootstrap:{dt}"
+
+                if use_ai:
+                    try:
+                        gen = generate_kb_entry(
+                            store=store,
+                            description=f"Create a `{gap['doc_type_label']}` document for project `{resolved_project}` based strictly on the extracted codebase signals.",
+                            source_markdown=f"# {title}\n\n{body}",
+                            source_name=gap["target_repo_file"],
+                            template=gap["suggested_template"],
+                            folder=folder,
+                            provider=provider,
+                            model=model,
+                            api_key=api_key,
+                        )
+                        title = gen["title"]
+                        body = gen["body"]
+                        tags = list(dict.fromkeys([*tags, *gen["tags"]]))
+                        folder = gen["folder"] or folder
+                        callout = gen.get("callout") or callout
+                        src_label = f"bootstrap-ai:{dt}"
+                    except AIProviderError:
+                        pass
+
+                source_path = f"__generated__:{dt}"
+                source_hash = _file_hash(body)
+                if write_repo_docs:
+                    repo_target = root / gap["target_repo_file"]
+                    if not repo_target.exists():
+                        repo_target.write_text(f"# {title}\n\n{body}", encoding="utf-8")
+                        repo_files_written.append(gap["target_repo_file"])
+                        source_path = gap["target_repo_file"]
+                        source_hash = _file_hash(repo_target.read_text(encoding="utf-8"))
+
+                art = store.create_article(
+                    {
+                        "title": title,
+                        "project": resolved_project,
+                        "folder": folder,
+                        "tags": tags,
+                        "callout": callout,
+                        "body": body,
+                        "source": src_label,
+                        "source_detail": f"Auto-bootstrapped missing {gap['doc_type_label']} from codebase analysis",
+                        "doc_type": dt,
+                        "source_path": source_path,
+                        "source_hash": source_hash,
+                    }
+                )
+                bootstrapped.append(art)
+                created.append(art)
+
     index_article = _upsert_project_doc_map(store, resolved_project, root) if (not dry_run and create_index) else None
     return {
         "project": resolved_project,
         "directory": str(root),
         "dry_run": dry_run,
         "counts_by_type": scan["counts_by_type"],
+        "missing_docs": missing_list,
         "plan": plan,
         "created": created,
         "updated": updated,
         "skipped": skipped,
+        "bootstrapped": bootstrapped,
+        "repo_files_written": repo_files_written,
         "index_article": index_article,
     }
 
@@ -1331,6 +1833,8 @@ def sync_workspace_projects(
     provider: Optional[str] = None,
     model: Optional[str] = None,
     dry_run: bool = False,
+    bootstrap_missing: Optional[bool] = None,
+    write_repo_docs: bool = False,
 ) -> Dict[str, Any]:
     """Scan all projects inside a workspace directory and auto-adapt each into its own KB Project Space."""
     projects = discover_workspace_projects(workspace_dir)
@@ -1345,6 +1849,8 @@ def sync_workspace_projects(
                 provider=provider,
                 model=model,
                 dry_run=dry_run,
+                bootstrap_missing=bootstrap_missing,
+                write_repo_docs=write_repo_docs,
             )
         )
     return {
@@ -1353,5 +1859,6 @@ def sync_workspace_projects(
         "total_created": sum(len(r["created"]) for r in results),
         "total_updated": sum(len(r["updated"]) for r in results),
         "total_skipped": sum(len(r["skipped"]) for r in results),
+        "total_bootstrapped": sum(len(r["bootstrapped"]) for r in results),
         "results": results,
     }

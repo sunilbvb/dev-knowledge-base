@@ -190,6 +190,7 @@ DevKB automatically detects models available on your machine without manual conf
 
 - **⚡ Smart Project Sync (`./dev-kb sync-project` & **Import Docs** modal)**:
   - Automatically scans repositories (or entire multi-repo workspaces via `--workspace-scan`) for engineering docs: `PRD.md` → `Product / PRD`, `ARD.md`/`ARCHITECTURE.md`/`RFC-*` → `Architecture / ARD & Design`, `ADR-*` → `Architecture / Decisions (ADR)`, `API.md` & `openapi.*`/`swagger.*` → `API Reference`, `RUNBOOK*` → `Operations / Runbooks`, `README.md`/`CONTRIBUTING.md` → `Getting Started`, `.ipynb` notebooks, and `graphify-out/graph.json`.
+  - **Missing Doc Gap Detection & Auto-Bootstrap (`--bootstrap-missing`, auto-enabled when zero docs exist)**: Extracts real codebase signals (`package.json`, `pyproject.toml`, `go.mod`, `Dockerfile`, `.env.example`, HTTP/CLI routes, AST/Graphify modules) to generate missing **Onboarding**, **ARD** (with Mermaid diagram), **API Reference**, **Runbook**, and optional **[REVIEW NEEDED] PRD Draft** articles inside DevKB (and optionally writes missing `.md` files back into the repo via `--write-repo-docs` without overwriting existing files).
   - Uses SHA-256 `source_hash` tracking to create new articles, update modified docs **in place** (preserving article IDs, comments, attachments, and Activity diffs), skip unchanged files, and auto-generate a `Project Documentation Map` with `[[ID]]` wiki-links.
 - **Graphify / AST Architecture Importer (`from-graphify`)**: Reads `graphify-out/graph.json` when present or falls back to DevKB's built-in Python/JS/TS/Go AST scanner.
 - **Repository Onboarding Pack (`pack`)**: Compresses a repository's file tree and key source/config files (`Repomix`/`Gitingest`-style) into a single Developer Onboarding article.
@@ -282,7 +283,7 @@ dev-kb serve --port 4173
 | `serve` | `--host <host>` (default: `127.0.0.1`), `--port <port>` (default: `4173`), `--verbose`, `--readonly` | Launch the Web Studio & REST/SSE API server |
 | `generate` | `--file/-f <path>`, `--desc/-d <text>`, `--project <name>`, `--folder <path>`, `--template <how-to\|troubleshooting\|adr\|api-reference\|onboarding\|prd\|ard>`, `--provider <name>`, `--model <name>`, `--api-key <key>`, `--dry-run` | Generate a structured KB article from a file and/or description |
 | `import` | `<directory>`, `--project <name>` (default: `"Imported Docs"`), `--folder <path>`, `--ai`, `--provider <name>`, `--model <name>` | Scan a project directory and import docs (or synthesize with AI via `--ai`) |
-| `sync-project` | `[directory]` (default: `.`), `--project <name>`, `--workspace-scan`, `--ai`, `--dry-run`, `--no-index`, `--provider <name>`, `--model <name>` | Smart-scan project docs (`PRD`, `ARD`, `ADR`, `API.md`, `Runbooks`, `OpenAPI`, `.ipynb`) and adapt DevKB incrementally |
+| `sync-project` | `[directory]` (default: `.`), `--project <name>`, `--workspace-scan`, `--ai`, `--dry-run`, `--no-index`, `--bootstrap-missing`, `--no-bootstrap`, `--write-repo-docs`, `--provider <name>`, `--model <name>` | Smart-scan project docs (`PRD`, `ARD`, `ADR`, `API.md`, `Runbooks`, `OpenAPI`, `.ipynb`) and auto-generate missing docs from code when absent |
 | `list` | `--project <slug>`, `--json` | List articles (human-readable or JSON) |
 | `search` | `<query>`, `--project <slug>` | Run hybrid keyword + semantic search |
 | `ask` | `<question>`, `--provider <name>`, `--model <name>`, `--api-key <key>` | Ask a natural-language question with cited KB sources |
@@ -352,6 +353,7 @@ OPENAI_API_KEY="sk-..." ./dev-kb generate \
 # Smart-scan a project (PRD, ARD, ADR, API.md, Runbook, OpenAPI) and adapt DevKB incrementally
 ./dev-kb sync-project /path/to/my-service --dry-run
 ./dev-kb sync-project /path/to/my-service
+./dev-kb sync-project /path/to/code-only-repo --bootstrap-missing --write-repo-docs --ai
 ./dev-kb sync-project /path/to/workspace --workspace-scan
 
 # Check code-to-docs drift (paths + AST symbols) & install Git pre-commit hook

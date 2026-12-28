@@ -413,6 +413,42 @@ class TestAIEngine(unittest.TestCase):
         self.assertEqual(ws_sync["projects_synced"], 2)
         self.assertGreaterEqual(ws_sync["total_created"], 1)
 
+    def test_bootstrap_missing_docs_for_zero_doc_codebase(self) -> None:
+        code_only = Path(self.tmp.name) / "billing-api"
+        (code_only / "src").mkdir(parents=True)
+        (code_only / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
+        (code_only / ".env.example").write_text("STRIPE_SECRET=changeme\nPORT=8080\n", encoding="utf-8")
+        (code_only / "package.json").write_text(
+            json.dumps({"name": "billing-api", "description": "Billing webhook processor", "scripts": {"test": "pytest"}}),
+            encoding="utf-8",
+        )
+        (code_only / "src" / "routes.py").write_text(
+            'import os\n@app.post("/v1/webhooks/stripe")\ndef handle_webhook():\n    return os.getenv("STRIPE_SECRET")\n',
+            encoding="utf-8",
+        )
+
+        scan = scan_project_docs(code_only, store=self.store)
+        self.assertEqual(scan["files"], [])
+        gap_types = {g["doc_type"] for g in scan["missing_docs"]}
+        self.assertTrue({"onboarding", "ard", "api", "runbook", "prd"}.issubset(gap_types))
+
+        # Auto-bootstraps recommended missing docs when zero docs exist
+        res = sync_project_docs(self.store, code_only, write_repo_docs=True)
+        boot_types = {a["doc_type"] for a in res["bootstrapped"]}
+        self.assertTrue({"onboarding", "ard", "api", "runbook"}.issubset(boot_types))
+        self.assertIn("ARD.md", res["repo_files_written"])
+        self.assertTrue((code_only / "ARD.md").is_file())
+        ard_art = next(a for a in res["bootstrapped"] if a["doc_type"] == "ard")
+        self.assertIn("mermaid", ard_art["body"])
+        api_art = next(a for a in res["bootstrapped"] if a["doc_type"] == "api")
+        self.assertIn("/v1/webhooks/stripe", api_art["body"])
+        run_art = next(a for a in res["bootstrapped"] if a["doc_type"] == "runbook")
+        self.assertIn("STRIPE_SECRET", run_art["body"])
+
+        # Re-scanning or re-syncing does not duplicate generated docs
+        res2 = sync_project_docs(self.store, code_only, bootstrap_missing=True)
+        self.assertEqual(len(res2["bootstrapped"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

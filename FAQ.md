@@ -227,8 +227,12 @@ Use the **⚡ Smart Project Sync** tab in **Import Docs** or run:
 
 # Scan an entire multi-repo workspace folder and adapt each project into its own KB space
 ./dev-kb sync-project /path/to/workspace --workspace-scan
+
+# If a codebase has zero or partial docs, auto-generate missing Onboarding, ARD, API & Runbook docs from code
+./dev-kb sync-project /path/to/code-repo --bootstrap-missing --ai
+./dev-kb sync-project /path/to/code-repo --bootstrap-missing --write-repo-docs
 ```
-DevKB classifies `PRD` -> `Product / PRD`, `ARD`/`ARCHITECTURE`/`RFC` -> `Architecture / ARD & Design`, `ADR-*` -> `Architecture / Decisions (ADR)`, `API.md`/OpenAPI -> `API Reference`, `RUNBOOK` -> `Operations / Runbooks`, and `README` -> `Getting Started`, hashing files (`source_hash`) so re-syncing never creates duplicates.
+DevKB classifies `PRD` -> `Product / PRD`, `ARD`/`ARCHITECTURE`/`RFC` -> `Architecture / ARD & Design`, `ADR-*` -> `Architecture / Decisions (ADR)`, `API.md`/OpenAPI -> `API Reference`, `RUNBOOK` -> `Operations / Runbooks`, and `README` -> `Getting Started`, hashing files (`source_hash`) so re-syncing never creates duplicates. When docs are missing, DevKB extracts factual code signals (`package.json`, `pyproject.toml`, `Dockerfile`, `.env.example`, HTTP/CLI routes, and AST/Graphify modules) to draft grounded docs instead of empty placeholders.
 
 ### How do I import existing documentation from another repository?
 Use the **Import Project** modal in the UI or run:

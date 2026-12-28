@@ -284,6 +284,13 @@ class TestServerAndCLI(unittest.TestCase):
         self.assertEqual(cli_main(["--kb", str(cli_kb), "sync-project", str(ws), "--dry-run"]), 0)
         self.assertEqual(cli_main(["--kb", str(cli_kb), "sync-project", str(ws)]), 0)
 
+        code_only = Path(self.tmp.name) / "zero-doc-svc"
+        code_only.mkdir()
+        (code_only / "server.py").write_text('if path == "/api/health":\n    pass\n', encoding="utf-8")
+        (code_only / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
+        self.assertEqual(cli_main(["--kb", str(cli_kb), "sync-project", str(code_only), "--bootstrap-missing", "--write-repo-docs"]), 0)
+        self.assertTrue((code_only / "ARD.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1379,8 +1379,8 @@ Stages all changes inside the KB root (`git add .`) and commits them with the gi
 
 #### `POST /api/import/scan` & `POST /api/import/sync-project`
 
-- **`POST /api/import/scan`** supports `smart_docs: true` (auto-classifying `PRD`, `ARD`, `ADR`, `API.md`, `Runbook`, `Onboarding`, `OpenAPI`, `.ipynb`, `Graphify` into target KB folders and reporting `sync_status`: `new | updated | unchanged`) and `workspace_scan: true` (discovering child project directories).
-- **`POST /api/import/sync-project`** *(Blocked in `--readonly` mode with `403`.)* accepts `{directory, project, workspace_scan, use_ai, selected_paths, dry_run, create_index}` and incrementally creates/updates adapted articles plus a `Project Documentation Map` wiki-link index.
+- **`POST /api/import/scan`** supports `smart_docs: true` (auto-classifying `PRD`, `ARD`, `ADR`, `API.md`, `Runbook`, `Onboarding`, `OpenAPI`, `.ipynb`, `Graphify` into target KB folders, reporting `sync_status`: `new | updated | unchanged`, and detecting `missing_docs` gaps with `code_signals`) and `workspace_scan: true` (discovering child project directories).
+- **`POST /api/import/sync-project`** *(Blocked in `--readonly` mode with `403`.)* accepts `{directory, project, workspace_scan, use_ai, selected_paths, bootstrap_missing, selected_missing, write_repo_docs, dry_run, create_index}` and incrementally creates/updates adapted articles, bootstraps missing docs from codebase signals (`bootstrapped`, optional `repo_files_written`), and builds a `Project Documentation Map` wiki-link index.
 
 #### `GET /api/graph`
 
@@ -1575,7 +1575,7 @@ Request:
 | `check_drift` | Yes | — | `project_slug` (string), `workspace` (string) |
 | `query_code_graph` | Yes | `query` (string) | `workspace` (string) |
 | `scan_project_docs` | Yes | `directory` (string) | `project` (string) |
-| `sync_project_docs` | **No** | `directory` (string) | `project` (string), `use_ai` (boolean), `workspace_scan` (boolean), `dry_run` (boolean) |
+| `sync_project_docs` | **No** | `directory` (string) | `project` (string), `use_ai` (boolean), `workspace_scan` (boolean), `bootstrap_missing` (boolean), `write_repo_docs` (boolean), `dry_run` (boolean) |
 | `ask_kb` | Yes | `question` (string) | `project_slug` (string), `provider` (string) |
 
 #### `tools/call`

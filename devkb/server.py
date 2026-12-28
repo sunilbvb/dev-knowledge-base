@@ -680,6 +680,9 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/import/sync-project":
                 data = self._read_json_body()
                 target_dir = (data.get("directory") or ".").strip()
+                bootstrap_arg = data.get("bootstrap_missing")
+                if bootstrap_arg is not None:
+                    bootstrap_arg = bool(bootstrap_arg)
                 if data.get("workspace_scan"):
                     res = sync_workspace_projects(
                         store=self.store,
@@ -688,6 +691,8 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                         provider=data.get("provider"),
                         model=data.get("model"),
                         dry_run=bool(data.get("dry_run", False)),
+                        bootstrap_missing=bootstrap_arg,
+                        write_repo_docs=bool(data.get("write_repo_docs", False)),
                     )
                 else:
                     res = sync_project_docs(
@@ -700,6 +705,9 @@ class DevKBRequestHandler(BaseHTTPRequestHandler):
                         selected_paths=data.get("selected_paths"),
                         dry_run=bool(data.get("dry_run", False)),
                         create_index=bool(data.get("create_index", True)),
+                        bootstrap_missing=bootstrap_arg,
+                        selected_missing=data.get("selected_missing"),
+                        write_repo_docs=bool(data.get("write_repo_docs", False)),
                     )
                 self._send_json(res)
                 return

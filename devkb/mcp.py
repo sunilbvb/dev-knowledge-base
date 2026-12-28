@@ -157,6 +157,8 @@ TOOLS: List[Dict[str, Any]] = [
                 "use_ai": {"type": "boolean", "description": "Synthesize/adapt with AI (default false)"},
                 "workspace_scan": {"type": "boolean", "description": "Scan child project folders inside workspace"},
                 "dry_run": {"type": "boolean", "description": "Preview plan without modifying KB"},
+                "bootstrap_missing": {"type": "boolean", "description": "Generate missing Onboarding/ARD/API/Runbook docs from code (auto-enabled if zero docs exist)"},
+                "write_repo_docs": {"type": "boolean", "description": "Also write generated missing .md docs into target repo without overwriting"},
             },
             "required": ["directory"],
         },
@@ -274,8 +276,10 @@ def handle_mcp_request(store: KnowledgeBaseStore, req: Dict[str, Any], readonly:
                         args["directory"],
                         use_ai=bool(args.get("use_ai", False)),
                         dry_run=bool(args.get("dry_run", False)),
+                        bootstrap_missing=args.get("bootstrap_missing"),
+                        write_repo_docs=bool(args.get("write_repo_docs", False)),
                     )
-                    res = _tool_result(json.dumps({"projects_synced": synced["projects_synced"], "total_created": synced["total_created"], "total_updated": synced["total_updated"]}, indent=2))
+                    res = _tool_result(json.dumps({"projects_synced": synced["projects_synced"], "total_created": synced["total_created"], "total_updated": synced["total_updated"], "total_bootstrapped": synced["total_bootstrapped"]}, indent=2))
                 else:
                     synced = sync_project_docs(
                         store,
@@ -283,11 +287,15 @@ def handle_mcp_request(store: KnowledgeBaseStore, req: Dict[str, Any], readonly:
                         project_name=args.get("project", ""),
                         use_ai=bool(args.get("use_ai", False)),
                         dry_run=bool(args.get("dry_run", False)),
+                        bootstrap_missing=args.get("bootstrap_missing"),
+                        write_repo_docs=bool(args.get("write_repo_docs", False)),
                     )
                     res = _tool_result(json.dumps({
                         "project": synced["project"],
                         "created_ids": [a["id"] for a in synced["created"]],
                         "updated_ids": [a["id"] for a in synced["updated"]],
+                        "bootstrapped_ids": [a["id"] for a in synced["bootstrapped"]],
+                        "repo_files_written": synced["repo_files_written"],
                         "skipped_count": len(synced["skipped"]),
                         "index_article_id": synced["index_article"]["id"] if synced.get("index_article") else None,
                     }, indent=2))

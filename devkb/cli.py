@@ -219,6 +219,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--ai", action="store_true", help="Adapt/synthesize documents with AI")
     p_sync.add_argument("--dry-run", action="store_true", help="Preview detected document mapping without writing")
     p_sync.add_argument("--no-index", action="store_true", help="Skip creating/updating Project Documentation Map article")
+    p_sync.add_argument("--bootstrap-missing", action="store_true", default=None, help="Auto-generate missing docs (Onboarding, ARD, API, Runbook) from codebase")
+    p_sync.add_argument("--no-bootstrap", action="store_true", help="Disable auto-generating missing docs even if repo has zero docs")
+    p_sync.add_argument("--write-repo-docs", action="store_true", help="Also write generated missing .md docs into target repo (never overwrites existing)")
     p_sync.add_argument("--provider", help="AI provider override")
     p_sync.add_argument("--model", help="AI model override")
 
@@ -573,6 +576,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "sync-project":
+        bootstrap_flag: Optional[bool] = False if args.no_bootstrap else (True if args.bootstrap_missing else None)
         if args.workspace_scan:
             res = sync_workspace_projects(
                 store=store,
@@ -581,13 +585,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 provider=args.provider,
                 model=args.model,
                 dry_run=bool(args.dry_run),
+                bootstrap_missing=bootstrap_flag,
+                write_repo_docs=bool(args.write_repo_docs),
             )
             print(
                 f"Workspace sync ({res['workspace']}): {res['projects_synced']} project(s) | "
-                f"created={res['total_created']} updated={res['total_updated']} skipped={res['total_skipped']}"
+                f"created={res['total_created']} updated={res['total_updated']} skipped={res['total_skipped']} bootstrapped={res['total_bootstrapped']}"
             )
             for pr in res["results"]:
-                print(f"  - {pr['project']}: +{len(pr['created'])} ~{len(pr['updated'])} ={len(pr['skipped'])}")
+                print(f"  - {pr['project']}: +{len(pr['created'])} ~{len(pr['updated'])} ={len(pr['skipped'])} (bootstrapped={len(pr['bootstrapped'])})")
             return 0
 
         res = sync_project_docs(
@@ -599,14 +605,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             model=args.model,
             dry_run=bool(args.dry_run),
             create_index=not args.no_index,
+            bootstrap_missing=bootstrap_flag,
+            write_repo_docs=bool(args.write_repo_docs),
         )
         mode_lbl = "DRY-RUN" if res["dry_run"] else "Synced"
         print(
             f"{mode_lbl} project '{res['project']}': created={len(res['created'])}, "
-            f"updated={len(res['updated'])}, skipped={len(res['skipped'])}"
+            f"updated={len(res['updated'])}, skipped={len(res['skipped'])}, bootstrapped={len(res['bootstrapped'])}"
         )
         for p in res["plan"]:
-            print(f"  [{p['action'].upper():6}] [{p['doc_type_label']}] {p['rel_path']} -> {p['folder']}")
+            print(f"  [{p['action'].upper():9}] [{p['doc_type_label']}] {p['rel_path']} -> {p['folder']}")
+        if res.get("repo_files_written"):
+            print(f"Wrote repo files: {', '.join(res['repo_files_written'])}")
         return 0
 
     return 0
